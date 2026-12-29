@@ -43,7 +43,7 @@ func main() {
 	s := newServer(serverConfig{
 		Name: *name, Addr: ln.Addr().String(), Token: token, Secret: randomHex(32), DataDir: *dataDir,
 		Loupe: loupe,
-		Apps:  appFiles{dirs: []string{filepath.Join(*src, "apps"), filepath.Join(*dataDir, "apps")}},
+		Apps:  appFiles{dirs: appDirs(*src, *dataDir)},
 		Build: newBuilder(filepath.Join(*src, "ios"), filepath.Join(*dataDir, "build")).dylib,
 	})
 	go loupe.keepRegistered(s.cfg.Addr, *name, s.cfg.Secret)
@@ -67,6 +67,17 @@ func loupeToken() string {
 	home, _ := os.UserHomeDir()
 	b, _ := os.ReadFile(filepath.Join(home, "Library/Caches/loupe/token"))
 	return strings.TrimSpace(string(b))
+}
+
+// appDirs lists where app files are read from. Your own go in the default data
+// directory in every install: loupe gives a managed extension another data
+// directory, and deletes that one when the extension is removed.
+func appDirs(src, dataDir string) []string {
+	dirs := []string{filepath.Join(src, "apps")}
+	if dataDir != defaultDataDir() {
+		dirs = append(dirs, filepath.Join(dataDir, "apps"))
+	}
+	return append(dirs, filepath.Join(defaultDataDir(), "apps"))
 }
 
 func defaultDataDir() string {

@@ -83,7 +83,10 @@ curl -sk -X POST https://localhost:18456/api/ext/explore/v1/runs \
 
 [docs/api.md](docs/api.md) has every field, the steps feed and how to pause on
 each new state to take a screenshot. Each run is also written to
-`~/Library/Caches/loupe/explore/runs/<id>.jsonl`, one step per line.
+`runs/<id>.jsonl`, one step per line. That folder is in
+`~/Library/Caches/loupe/ext/18456/explore/data/` when loupe installed explore,
+where `loupe ext remove explore` deletes it, and in
+`~/Library/Caches/loupe/explore/` when you run it from a clone.
 
 ## Who has the simulator
 
