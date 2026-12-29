@@ -369,7 +369,9 @@ static void judge(Act *a, NSArray<UIView *> *views, NSArray *elements) {
     a.ids = ids.array, a.classes = classes.array, a.cut = cut;
 }
 
-Snap *snapshot(BOOL controls) {
+// Asking what a finger would land on is the slow part, most of all in SwiftUI.
+// With only, it is asked for that control and no other is read.
+static Snap *readTree(BOOL controls, Act *only) {
     Snap *s = [Snap new];
     s.acts = [NSMutableArray array];
     s.top = topController();
@@ -394,6 +396,7 @@ Snap *snapshot(BOOL controls) {
         if (!controls) continue;
         for (UIView *v in views) {
             CGPoint p;
+            if (only && v != only.view) continue;
             if ([v isKindOfClass:UIControl.class] && !((UIControl *)v).enabled) continue;
             if (!reachable(v, w, &p)) continue;
             NSString *cls = NSStringFromClass(v.class);
@@ -428,6 +431,7 @@ Snap *snapshot(BOOL controls) {
                 if (same || (!big && CGRectContainsPoint(f, b.point))) judge(b, @[], @[ e[0] ]);
             }
             if (!(t & (UIAccessibilityTraitButton | UIAccessibilityTraitLink | UIAccessibilityTraitTabBar | UIAccessibilityTraitToggleButton))) continue;
+            if (only && !twin && !(only.element && e[1] == only.host && (e[0] == only.element || CGRectEqualToRect(f, only.frame)))) continue;
             CGPoint p;
             UIView *by;
             if (!elementReachable(f, e[1], w, &p, &by)) continue;
@@ -450,7 +454,7 @@ Snap *snapshot(BOOL controls) {
     if (!controls) return s;
 
     for (UIScrollView *v in scrolls) {
-        if (!scrollReachable(v, v.window)) continue;
+        if ((only && v != only.view) || !scrollReachable(v, v.window)) continue;
         Act *a = [Act new];
         a.kind = @"scroll", a.view = v, a.window = v.window, a.cls = NSStringFromClass(v.class);
         a.ident = clip(v.accessibilityIdentifier), a.label = @"", a.spoken = @"";
@@ -480,16 +484,24 @@ Snap *snapshot(BOOL controls) {
     return s;
 }
 
+Snap *snapshot(BOOL controls) { return readTree(controls, nil); }
+
 static BOOL same(NSObject *a, NSObject *b) { return a == b || [a isEqual:b]; }
+
+// A control's name without its number among those with the same one.
+static NSString *unnumbered(NSString *name) { return [name substringToIndex:[name rangeOfString:@"#" options:NSBackwardsSearch].location]; }
 
 // A control reported earlier, as it is now, or nil when it is no longer what
 // was judged. The app kept running while the answer was on its way: a row may be
 // another row, and a button may say something else.
-Act *stillThere(Snap *shown, Act *a) {
-    Snap *s = snapshot(YES);
+//
+// Reading the one control leaves its number unknown. With numbers set, because
+// the app file may forbid one, everything is read and the number has to match.
+Act *stillThere(Snap *shown, Act *a, BOOL numbers) {
+    Snap *s = readTree(YES, numbers ? nil : a);
     if (!s.top || s.top != shown.top || s.remote != shown.remote || !same(s.alert, shown.alert) || s.alertCut != shown.alertCut || !same(s.visible, shown.visible)) return nil;
     for (Act *b in s.acts) {
-        if (![b.name isEqualToString:a.name]) continue;
+        if (numbers ? ![b.name isEqualToString:a.name] : ![unnumbered(b.name) isEqualToString:unnumbered(a.name)]) continue;
         // SwiftUI may make a new element for the same button.
         BOOL one = a.element ? b.host == a.host && (b.element == a.element || CGRectEqualToRect(b.frame, a.frame)) : b.view == a.view;
         if (!one || b.window != a.window || !same(b.kind, a.kind) || !same(b.cls, a.cls) || !same(b.ident, a.ident) || !same(b.label, a.label) ||

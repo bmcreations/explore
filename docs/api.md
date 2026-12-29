@@ -25,6 +25,7 @@ Errors are `{"error": "..."}`.
 | `seed` | 1 | Varies the order of presses. |
 | `switches` | false | Press switches too. They can change saved settings. |
 | `fast` | false | Skip animations, the keyboard and web pages. See the README. |
+| `headless` | false | With `fast`, also stop drawing the app. Its screen stays black. |
 | `wipe` | false | Empty the app's data before the first launch. |
 | `holdOnNew` | false | Pause on each state seen for the first time. |
 | `with` | | Other loupe extensions to load in the same launch. |

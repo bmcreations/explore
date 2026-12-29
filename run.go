@@ -44,6 +44,7 @@ type runRequest struct {
 	Switches bool     `json:"switches"`  // press switches; they can change saved settings
 	Hold     bool     `json:"holdOnNew"` // pause on each state seen for the first time
 	Fast     bool     `json:"fast"`      // no animations, keyboard or web pages; can hide bugs
+	Headless bool     `json:"headless"`  // with fast, don't draw the app at all; its screen stays black
 	Wipe     bool     `json:"wipe"`      // empty the app's data before the first launch
 }
 
@@ -164,6 +165,9 @@ func (q *runRequest) normalize() error {
 	}
 	if q.Steps < 0 || q.Steps > 20000 || q.Seconds < 0 || q.Seconds > 3600 || *q.WarmupMs < 0 || *q.WarmupMs > 60000 {
 		return errors.New("steps is at most 20000, seconds 3600 and warmupMs 60000")
+	}
+	if q.Headless && !q.Fast {
+		return errors.New("headless needs fast")
 	}
 	return nil
 }

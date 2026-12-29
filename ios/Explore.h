@@ -33,7 +33,7 @@ void onMain(void (^b)(void));
 // Tree.m. Without controls, a tree that is still moving is not read.
 Snap *snapshot(BOOL controls);
 NSArray<UIWindow *> *appWindows(void);
-Act *stillThere(Snap *shown, Act *a);
+Act *stillThere(Snap *shown, Act *a, BOOL numbers);
 void watchKeyboard(void);
 
 // Touch.m
@@ -42,7 +42,7 @@ void press(Act *a, void (^done)(void));
 void goToRoot(void);
 
 // Hooks.m
-void hookBeforeLaunch(BOOL fast);      // before any of the app's code
+void hookBeforeLaunch(BOOL fast, BOOL headless); // before any of the app's code
 void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing);
 void hooksStarted(void);               // fast mode's clock starts running ahead
 BOOL animationsPending(void);

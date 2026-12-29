@@ -258,6 +258,9 @@ func (s *server) launchSpec(w http.ResponseWriter, r *http.Request) {
 		env["EXPLORE_FAST"] = "1"
 		env["OS_ACTIVITY_MODE"] = "disable"
 	}
+	if x.req.Headless {
+		env["EXPLORE_HEADLESS"] = "1"
+	}
 	if wipe {
 		env["EXPLORE_WIPE"] = x.req.Package
 		if len(x.app.AppGroups) > 0 {

@@ -84,7 +84,8 @@ static void look(void) {
         return;
     }
     s = snapshot(YES);
-    if (!timeout && (s.moving || s.sig != gLast)) { // reading it can set off a layout or an animation
+    Snap *after = snapshot(NO); // reading the controls can set off a layout or an animation
+    if (!timeout && (s.moving || s.sig != gLast || after.moving || after.sig != gLast)) {
         gLast = 0, gStable = 0, gChanged = nowMs();
         lookAgain(1);
         return;
@@ -107,7 +108,7 @@ static void act(NSDictionary *m) {
     if ([op isEqualToString:@"press"]) {
         NSUInteger i = [m[@"index"] unsignedIntegerValue];
         Act *a = i < gShown.acts.count ? gShown.acts[i] : nil;
-        if (a && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) a = stillThere(gShown, a);
+        if (a && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) a = stillThere(gShown, a, [m[@"numbers"] boolValue]);
         else a = nil;
         if (a) {
             press(a, ^{ startWaiting(); });
@@ -152,7 +153,7 @@ __attribute__((constructor)) static void loaded(void) {
     if (!server.length || !token.length) return;
     gFast = [env[@"EXPLORE_FAST"] isEqualToString:@"1"];
     if ([env[@"EXPLORE_WIPE"] isEqualToString:NSBundle.mainBundle.bundleIdentifier]) wipeData(env[@"EXPLORE_WIPE_GROUPS"]);
-    hookBeforeLaunch(gFast);
+    hookBeforeLaunch(gFast, [env[@"EXPLORE_HEADLESS"] isEqualToString:@"1"]);
     // SwiftUI only builds the elements this library presses when something asks for them.
     void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
     void (*automation)(int) = dlsym(ax ?: RTLD_DEFAULT, "_AXSSetAutomationEnabled");

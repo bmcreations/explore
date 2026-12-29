@@ -52,6 +52,7 @@ type world struct {
 	claims   int           // POST /api/claims calls
 	released int           // DELETE /api/claims calls
 	front    string        // the app in front when a prompt is up; blank is iOS
+	away     int           // looks at the root, after the first, that don't show "rare"
 	drift    string        // the screen the app moves to by itself while a step is held
 	specs    []map[string]string
 }
@@ -191,7 +192,7 @@ func (w *world) runApp(target, token string) {
 	if w.garbage {
 		io.WriteString(c, "{\"active\":1}\n")
 	}
-	at, stack := w.root, []string{}
+	at, stack, looks := w.root, []string{}, 0
 	enc := json.NewEncoder(c)
 	for {
 		var names []string
@@ -204,7 +205,13 @@ func (w *world) runApp(target, token string) {
 			w.hidden--
 			shown = nil
 		}
+		if at == w.root {
+			looks++
+		}
 		for n := range shown {
+			if n == "rare" && looks > 1 && looks <= 1+w.away {
+				continue
+			}
 			names = append(names, n)
 			kind := "view"
 			if strings.HasPrefix(n, "sw") {
@@ -367,6 +374,17 @@ func TestRunTriesEverythingThenStops(t *testing.T) {
 	}
 	if len(steps) != st.Steps {
 		t.Errorf("%d steps listed, %d counted", len(steps), st.Steps)
+	}
+}
+
+func TestAControlThatComesBackAtTheEndIsPressed(t *testing.T) {
+	for seed := range 6 { // some of them press "rare" at first sight
+		w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "Home", "rare": "Rare"}, "Rare": {"ok": "Home"}})
+		w.away = maxMissed / missedHere
+		w.finish(w.start(runBody(fmt.Sprintf(`,"seed":%d`, seed+1))))
+		if w.pressed("Home/rare") != 1 {
+			t.Errorf("seed %d: pressed %v", seed+1, w.presses)
+		}
 	}
 }
 
@@ -780,7 +798,8 @@ func TestRequestsAreChecked(t *testing.T) {
 		`{"target":"00008110-000A","package":"a.b"}`:          400,
 		`{"target":"` + simA + `","package":"a.b","stepz":1}`: 400,
 		`{"package":"a.b"}`: 400,
-		`{"target":"` + simA + `","package":"a.b","steps":90000}`: 400,
+		`{"target":"` + simA + `","package":"a.b","steps":90000}`:   400,
+		`{"target":"` + simA + `","package":"a.b","headless":true}`: 400,
 	} {
 		if code := w.call("POST", "/v1/runs", body, nil); code != want {
 			t.Errorf("%s answered %d, want %d", body, code, want)

@@ -109,10 +109,31 @@ nothing. Other iOS prompts are declined through loupe, and only while iOS itself
 is in front, so a button in your app that reads like a prompt's is left alone.
 
 `"fast": true` changes more. Animations finish at once, frames start without
-waiting for the 60 Hz display, the keyboard never appears, web pages stay blank
-and system logging is off. It covers more screens
-per minute, and it can hide bugs that live in animation, keyboard layout or web
-content. Use the default to look for bugs and fast mode to map an app.
+waiting for the 60 Hz display, the keyboard never appears, web pages stay blank,
+content blocking rules fail to compile and system logging is off. A coordinated
+read or write of one file is granted at once, unless it is a read for uploading
+or the app watches its own files. SwiftUI compares view values by their bytes. It covers more screens per minute, and it
+can hide bugs that live in animation, keyboard layout, web content or file
+coordination. Use the default to look for bugs and fast mode to map an app.
+
+`"headless": true`, with `fast`, also stops the app's windows from being drawn
+once the warm-up is over. The simulator's screen is black from then on, and so is
+a screenshot of it. A picture the app takes of a view with
+`drawViewHierarchy(in:afterScreenUpdates:)` comes out empty. Touches, layout and
+the steps feed work as before.
+
+On an 18-core M5 Pro, median of eight runs of 376 steps through Firefox:
+
+| Simulators | Drawn | Time | CPU time | Cores in use, on average |
+|---|---|---|---|---|
+| 4 | yes | 9.2 s | 69 s | 7.7 |
+| 4 | `headless` | 8.0 s | 53 s | 6.6 |
+| 3 | `headless` | 8.7 s | 41 s | 4.8 |
+| 2 | `headless` | 12.7 s | 42 s | 3.2 |
+
+CPU time covers everything running in the simulators, loupe and explore. The Mac
+had other work to do, and was not held to that many cores: with only four, expect
+a run to take longer.
 
 ## Limits
 
