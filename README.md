@@ -108,8 +108,9 @@ notifications are answered "no" inside the app, and changing the app icon does
 nothing. Other iOS prompts are declined through loupe, and only while iOS itself
 is in front, so a button in your app that reads like a prompt's is left alone.
 
-`"fast": true` changes more. Animations finish at once, the keyboard never
-appears, web pages stay blank and system logging is off. It covers more screens
+`"fast": true` changes more. Animations finish at once, frames start without
+waiting for the 60 Hz display, the keyboard never appears, web pages stay blank
+and system logging is off. It covers more screens
 per minute, and it can hide bugs that live in animation, keyboard layout or web
 content. Use the default to look for bugs and fast mode to map an app.
 
@@ -119,6 +120,10 @@ content. Use the default to look for bugs and fast mode to map an app.
   stops and names what is missing. Developed against iOS 27.2.
 - SwiftUI screens are known by their hosting controller, whose name can cover
   several screens.
+- A screen counts as settled when it has not changed for 10 ms, or 4 ms in fast
+  mode, and no view on it is waiting to be laid out. What the app does later, such
+  as showing a result from the network, can be missed. In four fast walks of
+  Firefox, 2.3% of 1,520 screens changed again soon after that point.
 - A control that takes longer than 1.5 s to settle is reported with `timeout`
   and the walk goes on.
 - A prompt that closes by itself just as explore declines it leaves that tap to

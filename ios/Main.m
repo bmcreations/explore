@@ -6,6 +6,10 @@
 #import <mach/mach_time.h>
 
 static const double kQuietMs = 10;      // unchanged for this long, over two looks
+static const double kFastQuietMs = 4;   // in fast mode, where a frame doesn't wait for the display
+static const double kUnlaidMs = 30;     // and this long when a layout is due: a push may start in it
+static const double kLookShare = 4;     // the app gets this many times what the last look took,
+static const double kLookGapMs = 10;    // up to this
 static const double kGiveUpMs = 1500;   // report a screen that never holds still
 static const double kFirstMs = 20000;   // longer for the first screen to appear
 static const double kInactiveMs = 300;  // another process covers the app
@@ -15,7 +19,7 @@ static NSString *gResult = @"ok";
 static NSArray *gProblems;
 static Snap *gShown;                    // the last one reported
 static CFRunLoopTimerRef gTimer;
-static double gActed, gChanged, gInactiveSince, gPatience = kInactiveMs;
+static double gActed, gChanged, gLooked, gLookTook, gInactiveSince, gPatience = kInactiveMs;
 static uint64_t gLast;
 static int gStable;
 
@@ -65,11 +69,17 @@ static void look(void) {
         return;
     }
     if (gInactiveSince) startWaiting(); // it came back: settle from here
+    double early = gLooked + MIN(kLookGapMs, gLookTook * kLookShare) - t;
+    if (early > 0) {
+        lookAgain(early);
+        return;
+    }
     Snap *s = snapshot(NO);
+    gLooked = nowMs(), gLookTook = gLooked - t;
     if (s.moving || s.sig != gLast) gLast = s.moving ? 0 : s.sig, gChanged = t, gStable = 0;
     else gStable++;
     BOOL timeout = t - gActed > (gFirst ? kFirstMs : kGiveUpMs);
-    if (!timeout && (gStable < 2 || t - gChanged < kQuietMs)) {
+    if (!timeout && (gStable < 2 || t - gChanged < (s.unlaid ? kUnlaidMs : gFast ? kFastQuietMs : kQuietMs))) {
         lookAgain(1);
         return;
     }

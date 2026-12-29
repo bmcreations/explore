@@ -3,6 +3,8 @@
 #import "Explore.h"
 #import <WebKit/WebKit.h>
 #import <dlfcn.h>
+#import <mach-o/getsect.h>
+#import <mach/mach_time.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -81,30 +83,76 @@ static BOOL gAhead;                     // the clock runs ahead
 static double gLead;                    // by this much so far
 static const double kLeap = 0.2;        // added on every frame, longer than most transitions
 
-static double lead(double real, double *last) {
-    if (gAhead && real > *last + .004) *last = real, gLead += kLeap; // once a frame
-    return real + gLead;
+// lead is how far ahead the clock is in the frame that began at began.
+static double lead(double began, double *last) {
+    if (gAhead && began != *last) *last = began, gLead += kLeap; // once a frame
+    return gLead;
 }
 
 // Animations that step on each frame read the time from the frame. Give them
 // one well past their end.
 static void hurryFrames(NSMutableArray *missing) {
     static double lastTick, lastUpdate;
-    for (NSString *n in @[ @"timestamp", @"targetTimestamp" ]) {
-        SEL s = NSSelectorFromString(n);
-        Method m = class_getInstanceMethod(CADisplayLink.class, s);
-        double (*old)(id, SEL) = (void *)method_getImplementation(m);
-        method_setImplementation(m, imp_implementationWithBlock(^double(id l) { return lead(old(l, s), &lastTick); }));
-    }
+    SEL stamp = @selector(timestamp), target = @selector(targetTimestamp);
+    Method a = class_getInstanceMethod(CADisplayLink.class, stamp), b = class_getInstanceMethod(CADisplayLink.class, target);
+    double (*began)(id, SEL) = (void *)method_getImplementation(a), (*ends)(id, SEL) = (void *)method_getImplementation(b);
+    method_setImplementation(a, imp_implementationWithBlock(^double(id l) {
+        double t = began(l, stamp);
+        return t + lead(t, &lastTick);
+    }));
+    method_setImplementation(b, imp_implementationWithBlock(^double(id l) { return ends(l, target) + lead(began(l, stamp), &lastTick); }));
     Class info = NSClassFromString(@"UIUpdateInfo");
     SEL s = NSSelectorFromString(@"modelTime");
     Method m = info ? class_getInstanceMethod(info, s) : NULL;
     if (m) {
         double (*old)(id, SEL) = (void *)method_getImplementation(m);
-        method_setImplementation(m, imp_implementationWithBlock(^double(id i) { return lead(old(i, s), &lastUpdate); }));
+        method_setImplementation(m, imp_implementationWithBlock(^double(id i) {
+            double t = old(i, s);
+            return t + lead(t, &lastUpdate);
+        }));
     }
     if (!hook(NSClassFromString(@"UIAnimation"), @"fractionForTime:", ^float(id me, double t) { return 1; }))
         [missing addObject:@"UIAnimation fractionForTime:"];
+}
+
+// UIKit and QuartzCore wait for the next 60 Hz frame on a mach timer. In a
+// simulator nothing is shown at that moment, so the frame can start at once:
+// their timers are set for a millisecond from now. Timers set by anything else
+// keep their time. Where these private names are missing, frames run at 60 Hz.
+kern_return_t mk_timer_arm(mach_port_t, uint64_t);
+kern_return_t mk_timer_arm_leeway(mach_port_t, uint64_t, uint64_t, uint64_t);
+
+typedef struct { const char *start; unsigned long size; } Code;
+static Code gQuartzCore, gUpdateCycle;
+static uint64_t gMillisecond;           // in mach time
+
+static Code codeAround(const void *symbol) {
+    Dl_info i;
+    Code c = {0};
+    if (symbol && dladdr(symbol, &i)) c.start = (const char *)getsegmentdata(i.dli_fbase, "__TEXT", &c.size);
+    return c;
+}
+static uint64_t frameTime(uint64_t at, Code c, const void *caller) {
+    if (!gAhead || (uintptr_t)caller - (uintptr_t)c.start >= c.size) return at;
+    return MIN(at, mach_absolute_time() + gMillisecond);
+}
+static kern_return_t arm(mach_port_t port, uint64_t at) {
+    return mk_timer_arm(port, frameTime(at, gQuartzCore, __builtin_return_address(0)));
+}
+static kern_return_t armLeeway(mach_port_t port, uint64_t flags, uint64_t at, uint64_t leeway) {
+    return mk_timer_arm_leeway(port, flags, frameTime(at, gUpdateCycle, __builtin_return_address(0)), leeway);
+}
+__attribute__((used, section("__DATA,__interpose"))) static const struct { const void *ours, *theirs; } kSwaps[] = {
+    { arm, mk_timer_arm }, { armLeeway, mk_timer_arm_leeway },
+};
+
+static void findFrameTimers(void) {
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    gMillisecond = NSEC_PER_MSEC * tb.denom / tb.numer;
+    gQuartzCore = codeAround(dlsym(RTLD_DEFAULT, "CACurrentMediaTime"));
+    void *uc = dlopen("/System/Library/PrivateFrameworks/UpdateCycle.framework/UpdateCycle", RTLD_NOW);
+    if (uc) gUpdateCycle = codeAround(dlsym(uc, "UCTimeNow"));
 }
 
 static void hurryLayers(void) {
@@ -170,7 +218,10 @@ void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing) {
                                                 usingBlock:^(NSNotification *n) { hurryLayers(); }];
 }
 
-void hooksStarted(void) { gAhead = YES; }
+void hooksStarted(void) {
+    findFrameTimers();
+    gAhead = YES;
+}
 
 // wipeData empties the app's containers before its code runs, so the launch is a
 // first launch. The keychain is not touched.

@@ -381,10 +381,8 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 	}
 	r.brain.see(o.Controller, usable)
 	for {
-		var changed chan struct{}
-		stale := r.t.Stale - time.Since(w.checked)
 		// With nothing left to try, a control another simulator is trying for the
-		// first time may still open something.
+		// first time may still open something. This one keeps walking meanwhile.
 		if len(r.brain.frontier()) == 0 && r.issued < r.req.Steps {
 			busy := false
 			for _, other := range r.walkers {
@@ -393,19 +391,18 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 			if !busy {
 				r.stopLocked("nothing left to press")
 			}
-			changed, stale = r.changed, time.Hour
 		}
 		if r.stopped() {
 			r.mu.Unlock()
 			return nil, errStopped
 		}
-		if changed == nil && stale > 0 {
+		stale := r.t.Stale - time.Since(w.checked)
+		if stale > 0 {
 			break
 		}
 		r.mu.Unlock()
 		select {
-		case <-changed:
-		case <-time.After(max(stale, 5*time.Millisecond)): // loupe is slow to confirm the claim
+		case <-time.After(5 * time.Millisecond): // loupe is slow to confirm the claim
 		case <-r.done:
 		}
 		r.mu.Lock()

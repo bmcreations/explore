@@ -36,11 +36,13 @@ type world struct {
 	app      map[string]screen
 	root     string
 	slow     time.Duration
+	stall    string // pressing this takes half a second, the first time
 	mu       sync.Mutex
 	presses  []string
 	tapped   []string
 	prompt   map[string]bool // target -> an iOS prompt is up
 	stubborn bool            // the prompt ignores taps
+	stalled  int             // presses made by the time the stalled one was done
 	garbage  bool
 	late     bool
 	hidden   int // how many times the "Alert" screen comes up without its buttons
@@ -240,6 +242,13 @@ func (w *world) runApp(target, token string) {
 				continue
 			}
 			w.presses = append(w.presses, at+"/"+n)
+			if at+"/"+n == w.stall {
+				w.stall = ""
+				w.mu.Unlock()
+				time.Sleep(500 * time.Millisecond)
+				w.mu.Lock()
+				w.stalled = len(w.presses)
+			}
 			to := w.app[at][n]
 			switch to[0] {
 			case '!':
@@ -363,8 +372,14 @@ func TestTwoSimulatorsShareOneMap(t *testing.T) {
 	w := newWorld(t, `{"controllers":[]}`, app)
 	w.slow = time.Millisecond
 	st, steps := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0}`))
-	if len(w.presses) != 30 || st.Reason != "nothing left to press" {
+	// One simulator may repeat a press while the other is still on the last new one.
+	if len(w.presses) > 35 || st.Reason != "nothing left to press" {
 		t.Errorf("%d presses for 30 controls, stopped by %q", len(w.presses), st.Reason)
+	}
+	for c := range app["Home"] {
+		if w.pressed("Home/"+c) == 0 {
+			t.Errorf("%s was never pressed", c)
+		}
 	}
 	by := map[string]int{}
 	for _, s := range steps {
@@ -372,6 +387,17 @@ func TestTwoSimulatorsShareOneMap(t *testing.T) {
 	}
 	if by[simA] < 5 || by[simB] < 5 {
 		t.Errorf("steps per simulator %v", by)
+	}
+}
+
+// What the slow press opens is only known when it is done. The other simulator
+// has nothing new to press until then, and must not stand still.
+func TestNobodyWaitsForAnotherSimulator(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "Home", "slow": "B"}, "B": {"b": "Home"}})
+	w.slow, w.stall = 5*time.Millisecond, "Home/slow"
+	st, _ := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0}`))
+	if w.stalled < 10 || w.pressed("B/b") == 0 || st.Reason != "nothing left to press" {
+		t.Errorf("%d presses during the slow one, B/b pressed %d times, stopped by %q", w.stalled, w.pressed("B/b"), st.Reason)
 	}
 }
 

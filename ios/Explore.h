@@ -20,6 +20,7 @@
 @interface Snap : NSObject
 @property uint64_t sig;                // hash of everything visible
 @property BOOL moving, remote, sheet, alertCut;
+@property BOOL unlaid;                 // a view on screen is waiting to be laid out
 @property(copy) NSString *controller, *alert;
 @property(weak) UIViewController *top;
 @property(strong) NSArray<NSString *> *visible;

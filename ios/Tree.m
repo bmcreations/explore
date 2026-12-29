@@ -35,15 +35,20 @@ NSArray<UIWindow *> *appWindows(void) {
     return a;
 }
 
+// The same windows, front to back: what a touch is offered to in turn.
+static NSArray<UIWindow *> *frontToBack(void) {
+    return [appWindows().reverseObjectEnumerator.allObjects
+        sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
+            return a.windowLevel > b.windowLevel ? NSOrderedAscending : a.windowLevel < b.windowLevel ? NSOrderedDescending : NSOrderedSame;
+        }];
+}
+static NSArray<UIWindow *> *gFront; // set while a snapshot looks for controls
+
 // What a finger at p, in w's coordinates, would land on; nil when that is not
 // in w: another window is in front, or the keyboard is.
 static UIView *fingerHit(CGPoint p, UIWindow *w) {
     if (CGRectContainsPoint(gKeyboard, [w convertPoint:p toCoordinateSpace:w.screen.coordinateSpace])) return nil;
-    NSArray *front = [appWindows().reverseObjectEnumerator.allObjects
-        sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
-            return a.windowLevel > b.windowLevel ? NSOrderedAscending : a.windowLevel < b.windowLevel ? NSOrderedDescending : NSOrderedSame;
-        }];
-    for (UIWindow *o in front) {
+    for (UIWindow *o in gFront) {
         UIView *h = [o hitTest:[o convertPoint:p fromWindow:w] withEvent:nil];
         if (h && h != o) return o == w ? h : nil;
     }
@@ -222,7 +227,7 @@ typedef struct {
     __unsafe_unretained NSMutableOrderedSet *loose; // controllers of views left behind
     __unsafe_unretained NSMutableArray *views, *elements, *scrolls;
     uint64_t sig;
-    BOOL moving, remote;
+    BOOL moving, remote, unlaid;
 } Walk;
 
 static void walkElements(id e, UIView *host, Walk *k, int depth) {
@@ -253,6 +258,7 @@ static void walk(UIView *v, Walk *k) {
     BOOL on = CGRectIntersectsRect([v convertRect:v.bounds toView:nil], k->window.bounds);
     if (!on && v.clipsToBounds) return;
     if (animates(v.layer)) k->moving = YES;
+    if (v.layer.needsLayout) k->unlaid = YES;
     UIResponder *owner = v.nextResponder;
     if ([owner isKindOfClass:UIViewController.class] && !attached((UIViewController *)owner)) {
         [k->loose addObject:NSStringFromClass(owner.class)];
@@ -355,6 +361,7 @@ Snap *snapshot(BOOL controls) {
     s.moving = controllersMoving(s.top) || animationsPending();
     if (s.moving && !controls) return s;
 
+    gFront = controls ? frontToBack() : nil;
     uint64_t sig = mix(kSeed, s.controller);
     NSMutableArray *scrolls = [NSMutableArray array];
     NSMutableOrderedSet *loose = [NSMutableOrderedSet orderedSet];
@@ -362,10 +369,11 @@ Snap *snapshot(BOOL controls) {
     NSCountedSet *seen = [NSCountedSet set];
     for (UIWindow *w in appWindows()) {
         NSMutableArray *views = [NSMutableArray array], *elements = [NSMutableArray array];
-        Walk k = {w, loose, views, elements, scrolls, sig, NO, NO};
+        Walk k = {w, loose, views, elements, scrolls, sig, NO, NO, NO};
         walk(w, &k);
         sig = k.sig;
         s.moving |= k.moving;
+        s.unlaid |= k.unlaid;
         s.remote |= k.remote;
         if (!controls) continue;
         for (UIView *v in views) {
@@ -436,6 +444,7 @@ Snap *snapshot(BOOL controls) {
         a.name = numbered(seen, @"SCROLL", [NSString stringWithFormat:@"%@ p%d", a.cls, page]);
         [s.acts addObject:a];
     }
+    gFront = nil;
     NSMutableOrderedSet *names = [NSMutableOrderedSet orderedSet];
     NSMutableArray<UIAlertController *> *alerts = [NSMutableArray array];
     for (UIWindow *w in appWindows()) collectVisible(w.rootViewController, names, alerts);
