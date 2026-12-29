@@ -121,9 +121,10 @@ content. Use the default to look for bugs and fast mode to map an app.
 - SwiftUI screens are known by their hosting controller, whose name can cover
   several screens.
 - A screen counts as settled when it has not changed for 10 ms, or 4 ms in fast
-  mode, and no view on it is waiting to be laid out. What the app does later, such
-  as showing a result from the network, can be missed. In four fast walks of
-  Firefox, 2.3% of 1,520 screens changed again soon after that point.
+  mode. If a view on it is waiting to be laid out, that is 30 ms. What the app
+  does later, such as showing a result from the network, can be missed. In four
+  fast walks of Firefox, 2.3% of 1,520 screens changed again soon after that
+  point.
 - A control that takes longer than 1.5 s to settle is reported with `timeout`
   and the walk goes on.
 - A prompt that closes by itself just as explore declines it leaves that tap to

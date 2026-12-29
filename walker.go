@@ -51,7 +51,7 @@ type walker struct {
 	token     string    // names the current launch; "" when none is wanted
 	expecting bool      // a launch we asked for has not reached /launch-spec yet
 	wiping    bool
-	pressing  bool // a control tried for the first time has not settled yet
+	pressing  bool // what it pressed first, or the new screen it is on, is not on the map yet
 	hold      *hold
 }
 
@@ -256,7 +256,6 @@ func (w *walker) handle(o *observation) (*reply, error) {
 		r.mu.Unlock()
 		return nil, errStopped
 	}
-	w.pressing = false
 	if c := w.last.control; c != nil {
 		k := controlKey(w.atCtl, c.Name)
 		switch {
@@ -276,6 +275,7 @@ func (w *walker) handle(o *observation) (*reply, error) {
 	}
 	s.New = !r.brain.keys[key]
 	r.brain.keys[key], r.brain.sigs[o.Sig] = true, true
+	w.pressing = blocked == "" && (w.pressing || s.New)
 	if blocked != "" {
 		s.Boundary = "blocked"
 	}
@@ -380,15 +380,19 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		usable = append(usable, c)
 	}
 	r.brain.see(o.Controller, usable)
+	w.pressing = false
 	for {
-		// With nothing left to try, a control another simulator is trying for the
-		// first time may still open something. This one keeps walking meanwhile.
+		// With nothing left to try, what another simulator is on may still add
+		// something. This one keeps walking meanwhile, but not while a step is
+		// held: that can take long, and would use up the steps.
+		held := false
 		if len(r.brain.frontier()) == 0 && r.issued < r.req.Steps {
 			busy := false
 			for _, other := range r.walkers {
 				busy = busy || other.pressing
+				held = held || other.hold != nil
 			}
-			if !busy {
+			if !busy && !held {
 				r.stopLocked("nothing left to press")
 			}
 		}
@@ -396,13 +400,12 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 			r.mu.Unlock()
 			return nil, errStopped
 		}
-		stale := r.t.Stale - time.Since(w.checked)
-		if stale > 0 {
+		if !held && time.Since(w.checked) < r.t.Stale {
 			break
 		}
 		r.mu.Unlock()
 		select {
-		case <-time.After(5 * time.Millisecond): // loupe is slow to confirm the claim
+		case <-time.After(5 * time.Millisecond): // held, or loupe is slow to confirm the claim
 		case <-r.done:
 		}
 		r.mu.Lock()

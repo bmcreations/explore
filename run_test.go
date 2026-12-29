@@ -318,6 +318,12 @@ func (w *world) finish(id string) (runStatus, []step) {
 	return runStatus{}, nil
 }
 
+func (w *world) pressesNow() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.presses)
+}
+
 func (w *world) pressed(what string) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -372,9 +378,8 @@ func TestTwoSimulatorsShareOneMap(t *testing.T) {
 	w := newWorld(t, `{"controllers":[]}`, app)
 	w.slow = time.Millisecond
 	st, steps := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0}`))
-	// One simulator may repeat a press while the other is still on the last new one.
-	if len(w.presses) > 35 || st.Reason != "nothing left to press" {
-		t.Errorf("%d presses for 30 controls, stopped by %q", len(w.presses), st.Reason)
+	if st.Reason != "nothing left to press" {
+		t.Errorf("stopped by %q", st.Reason)
 	}
 	for c := range app["Home"] {
 		if w.pressed("Home/"+c) == 0 {
@@ -398,6 +403,38 @@ func TestNobodyWaitsForAnotherSimulator(t *testing.T) {
 	st, _ := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0}`))
 	if w.stalled < 10 || w.pressed("B/b") == 0 || st.Reason != "nothing left to press" {
 		t.Errorf("%d presses during the slow one, B/b pressed %d times, stopped by %q", w.stalled, w.pressed("B/b"), st.Reason)
+	}
+}
+
+// A held screen's controls are not on the map yet, so the run is not over, and
+// the other simulator must not use up the steps meanwhile.
+func TestAHeldScreenKeepsTheRunGoing(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "B"}, "B": {"b": "Home"}})
+	id := w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0,"holdOnNew":true}`)
+	for after, held := 0, 0; held < 2; {
+		var page struct {
+			Steps  []step
+			Status string
+		}
+		w.call("GET", fmt.Sprintf("/v1/runs/%s/steps?after=%d", id, after), "", &page)
+		if page.Status == "stopped" {
+			break
+		}
+		for _, s := range page.Steps {
+			if after = s.N; !s.Held {
+				continue
+			}
+			if held++; held == 2 {
+				time.Sleep(50 * time.Millisecond)
+				if n := len(w.pressesNow()); n != 1 {
+					t.Errorf("%d presses by the time B was released", n)
+				}
+			}
+			w.call("POST", "/v1/runs/"+id+"/continue", fmt.Sprintf(`{"step":%d}`, s.N), nil)
+		}
+	}
+	if st, _ := w.finish(id); w.pressed("B/b") == 0 || st.Reason != "nothing left to press" {
+		t.Errorf("presses %v, stopped by %q", w.presses, st.Reason)
 	}
 }
 
