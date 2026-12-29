@@ -100,7 +100,7 @@ var dismissText = regexp.MustCompile(`(?i)^(cancel|close|dismiss|no|not now|don[
 func (f *appFile) skip(o *observation, c *control, switches bool) string {
 	texts := append([]string{c.Label, c.Spoken, c.ID}, c.IDs...)
 	for _, e := range f.Controls {
-		for _, t := range append(texts, c.Name, c.Class) {
+		for _, t := range slices.Concat(texts, c.Classes, []string{c.Name, c.Class}) {
 			if strings.Contains(t, e) {
 				return "app file"
 			}

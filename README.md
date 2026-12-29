@@ -90,8 +90,10 @@ each new state to take a screenshot. Each run is also written to
 A press inside the app never passes loupe's own check on who may drive a
 device, so explore makes that check itself, four times a second. A run stops when
 the claim is released or changes hands, the device is marked hands off, loupe
-reports an error, or a person touched it in the last two seconds. It never takes
-a released claim back.
+reports an error, or a person touched it in the last two seconds. It never keeps
+a released claim: loupe can't renew only if a claim is still held, so a release
+that lands in the middle of a check can bring the claim back for a moment before
+explore drops it.
 
 A press can still land in the quarter second between two checks. When loupe is
 slow to answer, no press goes out once the last good check is a second old.
@@ -116,6 +118,9 @@ content. Use the default to look for bugs and fast mode to map an app.
   several screens.
 - A control that takes longer than 1.5 s to settle is reported with `timeout`
   and the walk goes on.
+- A prompt that closes by itself just as explore declines it leaves that tap to
+  the app, where it could press a button with the same words (OK, Cancel, Close,
+  Not Now).
 - An iOS prompt that arrives late can be recorded against the control pressed
   after the one that caused it. That control gets one more try.
 - `wipe` empties the app's containers. The keychain survives it.

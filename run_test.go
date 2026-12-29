@@ -124,7 +124,7 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 	}
 	s := newServer(serverConfig{Name: "explore", Token: "tok", Secret: "sec", DataDir: dir, Loupe: lc,
 		Apps: appFiles{dirs: []string{filepath.Join(dir, "apps")}}, Build: func() (string, error) { return "/lib.dylib", nil },
-		Timings: &timings{Claim: 20 * time.Millisecond, Stale: 500 * time.Millisecond, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
+		Timings: &timings{Claim: 20 * time.Millisecond, Stale: 500 * time.Millisecond, Release: time.Second, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
 			Silent: time.Second, Connect: 2 * time.Second, Dismiss: 50 * time.Millisecond}})
 	w.srv = httptest.NewServer(s.handler())
 	t.Cleanup(func() {
@@ -537,14 +537,15 @@ func TestAReleasedClaimIsNotTakenAgain(t *testing.T) {
 		t.Errorf("stopped by %q, %d claims after, %d released", st.Reason, w.claims-claims, w.released)
 	}
 
-	// Let go between the check and the renewal, which then makes a new claim.
+	// Let go between the check and the renewal, which then makes a new claim,
+	// just as a person picks the simulator up.
 	w2 := newWorld(t, `{"controllers":[]}`, wide())
 	w2.slow = 2 * time.Millisecond
 	id = w2.start(runBody(""))
 	time.Sleep(100 * time.Millisecond)
 	w2.mu.Lock()
 	w2.claim = func() (int, string) {
-		return 200, `{"since":"` + time.Now().Format(time.RFC3339Nano) + `"}`
+		return 200, `{"since":"` + time.Now().Format(time.RFC3339Nano) + `","recentHumanInputMs":5}`
 	}
 	w2.mu.Unlock()
 	st, _ = w2.finish(id)

@@ -39,10 +39,12 @@ Errors are `{"error": "..."}`.
 ```
 
 - `status` is `starting`, `running` or `stopped`, and `reason` says why it stopped.
-- `states` counts distinct pairs of view controller and reachable controls. Text,
-  list contents and switch positions don't make a new one.
+- `states` counts distinct pairs of view controller and reachable controls, known
+  by their accessibility identifiers. Text, list contents and switch positions
+  don't make a new one, except on a screen where no control has an identifier:
+  there the controls are known by their labels.
 - `looks` counts distinct screens with text and switch positions included, so it
-  is the larger number.
+  is usually the larger number.
 - `elapsedMs` runs from the moment every simulator is ready to the last step, so
   it leaves out the launch and the warm-up.
 - `skipped` lists each control that was not pressed and why: `app file`, `text`

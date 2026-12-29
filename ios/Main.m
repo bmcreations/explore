@@ -46,7 +46,7 @@ static void report(Snap *s, BOOL active, BOOL timeout) {
     gShown = s;
     NSMutableArray *controls = [NSMutableArray array];
     for (Act *a in s.acts)
-        [controls addObject:@{ @"name" : a.name, @"kind" : a.kind, @"class" : a.cls, @"id" : a.ident ?: @"", @"label" : a.label ?: @"", @"spoken" : a.spoken ?: @"", @"ids" : a.ids ?: @[], @"destructive" : @(a.destructive), @"cut" : @(a.cut),
+        [controls addObject:@{ @"name" : a.name, @"kind" : a.kind, @"class" : a.cls, @"id" : a.ident ?: @"", @"label" : a.label ?: @"", @"spoken" : a.spoken ?: @"", @"ids" : a.ids ?: @[], @"classes" : a.classes ?: @[], @"destructive" : @(a.destructive), @"cut" : @(a.cut),
                                @"frame" : @[ @(finite_(a.frame.origin.x)), @(finite_(a.frame.origin.y)), @(finite_(a.frame.size.width)), @(finite_(a.frame.size.height)) ] }];
     wireSend(@{ @"problems" : gProblems, @"active" : @(active), @"controller" : s.controller ?: @"", @"visible" : s.visible ?: @[],
                 @"alert" : s.alert ?: @"", @"isAlert" : s.alert ? @YES : @NO, @"alertCut" : @(s.alertCut), @"sheet" : @(s.sheet), @"remote" : @(s.remote),

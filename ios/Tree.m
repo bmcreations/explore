@@ -84,11 +84,11 @@ static NSString *labelOf(UIView *v) {
     NSString *t = ownText(v);
     return clip(t.length ? t : firstText(v, 0) ?: v.accessibilityLabel);
 }
-// Every text and identifier inside v and what VoiceOver would say, so a row
-// reading "Remove" with "Deletes your account" under it is judged on both.
+// Every text, identifier and class inside v and what VoiceOver would say, so a
+// row reading "Remove" with "Deletes your account" under it is judged on both.
 static const NSUInteger kMostText = 4000, kMostTexts = 200;
 typedef struct {
-    __unsafe_unretained NSMutableOrderedSet<NSString *> *texts, *ids;
+    __unsafe_unretained NSMutableOrderedSet<NSString *> *texts, *ids, *classes;
     BOOL cut;
 } Said;
 static void say(NSMutableOrderedSet *to, NSString *s) { if (s.length) [to addObject:s]; }
@@ -97,6 +97,7 @@ static void hear(UIView *v, int depth, Said *to) {
         to->cut = YES;
         return;
     }
+    say(to->classes, NSStringFromClass(v.class));
     say(to->texts, v.accessibilityLabel);
     if ([v isKindOfClass:UILabel.class]) say(to->texts, ((UILabel *)v).text);
     if ([v isKindOfClass:UIButton.class]) say(to->texts, ((UIButton *)v).currentTitle);
@@ -322,9 +323,10 @@ static NSString *identOf(id e) { return [e respondsToSelector:@selector(accessib
 
 // Adds what these views and elements say to what a is judged on.
 static void judge(Act *a, NSArray<UIView *> *views, NSArray *elements) {
-    NSMutableOrderedSet *texts = [NSMutableOrderedSet orderedSet], *ids = [NSMutableOrderedSet orderedSetWithArray:a.ids ?: @[]];
+    NSMutableOrderedSet *texts = [NSMutableOrderedSet orderedSet], *ids = [NSMutableOrderedSet orderedSetWithArray:a.ids ?: @[]],
+                        *classes = [NSMutableOrderedSet orderedSetWithArray:a.classes ?: @[]];
     say(texts, a.spoken);
-    Said to = {texts, ids, a.cut};
+    Said to = {texts, ids, classes, a.cut};
     for (UIView *v in views) {
         hear(v, 0, &to);
         if (switchIn(v, 0)) a.kind = @"switch"; // pressing a card may flip the switch in it
@@ -336,7 +338,7 @@ static void judge(Act *a, NSArray<UIView *> *views, NSArray *elements) {
     }
     BOOL cut = to.cut;
     a.spoken = upTo([texts.array componentsJoinedByString:@" "], kMostText, &cut);
-    a.ids = ids.array, a.cut = cut;
+    a.ids = ids.array, a.classes = classes.array, a.cut = cut;
 }
 
 Snap *snapshot(BOOL controls) {
@@ -454,13 +456,13 @@ static BOOL same(NSObject *a, NSObject *b) { return a == b || [a isEqual:b]; }
 // another row, and a button may say something else.
 Act *stillThere(Snap *shown, Act *a) {
     Snap *s = snapshot(YES);
-    if (!s.top || s.top != shown.top || s.remote != shown.remote || !same(s.alert, shown.alert) || !same(s.visible, shown.visible)) return nil;
+    if (!s.top || s.top != shown.top || s.remote != shown.remote || !same(s.alert, shown.alert) || s.alertCut != shown.alertCut || !same(s.visible, shown.visible)) return nil;
     for (Act *b in s.acts) {
         if (![b.name isEqualToString:a.name]) continue;
         // SwiftUI may make a new element for the same button.
         BOOL one = a.element ? b.host == a.host && (b.element == a.element || CGRectEqualToRect(b.frame, a.frame)) : b.view == a.view;
         if (!one || b.window != a.window || !same(b.kind, a.kind) || !same(b.cls, a.cls) || !same(b.ident, a.ident) || !same(b.label, a.label) ||
-            !same(b.spoken, a.spoken) || !same(b.ids, a.ids) || b.destructive != a.destructive || b.cut != a.cut) return nil;
+            !same(b.spoken, a.spoken) || !same(b.ids, a.ids) || !same(b.classes, a.classes) || b.destructive != a.destructive || b.cut != a.cut) return nil;
         UIViewController *loose = looseOwner(b.element ? b.host : b.view);
         return loose && leaving(loose) ? nil : b;
     }

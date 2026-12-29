@@ -6,7 +6,7 @@
 // A control a finger could press right now.
 @interface Act : NSObject
 @property(copy) NSString *name, *kind, *cls, *ident, *label, *spoken;
-@property(copy) NSArray<NSString *> *ids; // every accessibility identifier in it
+@property(copy) NSArray<NSString *> *ids, *classes; // every accessibility identifier and view class in it
 @property BOOL destructive;            // an alert button iOS draws in red
 @property BOOL cut;                    // spoken doesn't hold all of its text
 @property(weak) UIView *view;          // nil for an accessibility element

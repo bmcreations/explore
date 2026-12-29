@@ -16,6 +16,7 @@ import (
 type timings struct {
 	Claim      time.Duration // how often the caller's claim is checked and renewed
 	Stale      time.Duration // nothing is pressed when the last check is older
+	Release    time.Duration // for dropping a claim a check made by accident
 	HumanQuiet time.Duration // a person's touch within this stops the run
 	Hold       time.Duration // a held step nobody releases ends the run
 	Silent     time.Duration // an app that says nothing for this long is lost
@@ -23,7 +24,7 @@ type timings struct {
 	Dismiss    time.Duration // how long an iOS prompt gets to go away
 }
 
-var defaultTimings = timings{Claim: 250 * time.Millisecond, Stale: time.Second, HumanQuiet: 2 * time.Second, Hold: 10 * time.Second,
+var defaultTimings = timings{Claim: 250 * time.Millisecond, Stale: time.Second, Release: 3 * time.Second, HumanQuiet: 2 * time.Second, Hold: 10 * time.Second,
 	Silent: 15 * time.Second, Connect: 60 * time.Second, Dismiss: 3 * time.Second}
 
 const (
@@ -177,17 +178,19 @@ func (w *walker) takeClaim(ctx context.Context) string {
 	if err != nil {
 		return fmt.Sprintf("lost %s: %v", w.target, err)
 	}
-	if ms := got.RecentHumanInputMs; ms != nil && time.Duration(*ms)*time.Millisecond < r.t.HumanQuiet {
-		return "a person touched " + w.target
-	}
 	if w.claimed.IsZero() {
 		w.claimed = got.Since
 	}
 	if !w.claimed.Equal(got.Since) {
 		if !got.Since.Before(now) { // this call made a claim nobody asked for
-			r.loupe.release(context.WithoutCancel(ctx), r.who, w.target)
+			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.t.Release)
+			defer cancel()
+			r.loupe.release(undo, r.who, w.target)
 		}
 		return "the claim on " + w.target + " was released"
+	}
+	if ms := got.RecentHumanInputMs; ms != nil && time.Duration(*ms)*time.Millisecond < r.t.HumanQuiet {
+		return "a person touched " + w.target
 	}
 	r.mu.Lock()
 	w.checked = now

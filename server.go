@@ -178,7 +178,7 @@ func createLog(path string) (io.WriteCloser, error) {
 
 func (s *server) listRuns(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	runs := append([]*run{}, s.runs...)
+	runs := slices.Clone(s.runs[max(0, len(s.runs)-keepRuns):])
 	s.mu.Unlock()
 	out := []runStatus{}
 	for _, x := range runs {

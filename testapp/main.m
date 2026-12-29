@@ -62,6 +62,15 @@ static void note(NSString *what) {
 @implementation TrapHostingView
 @end
 
+@interface TrapButton : UIButton // the app file names this class
+@end
+@implementation TrapButton
+@end
+@interface TrapSummary : UIView // and this one
+@end
+@implementation TrapSummary
+@end
+
 @interface TapView : UIView
 @property(copy) void (^act)(void);
 - (instancetype)initWithFrame:(CGRect)f text:(NSString *)text act:(void (^)(void))act;
@@ -122,6 +131,20 @@ static void note(NSString *what) {
     [self button:@"Automatic" in:toggle frame:toggle.bounds act:^(UIButton *b) { note(@"TOGGLED"); }];
     [self element:@"Automatic" ident:nil traits:UIAccessibilityTraitButton | UIAccessibilityTraitToggleButton over:toggle];
     [self.view addSubview:toggle];
+
+    // A plain card with a view of a class the app file names in its corner.
+    TapView *summary = [[TapView alloc] initWithFrame:CGRectMake(20, 470, 340, 40) text:@"Summary" act:^{ note(@"BLOCKED CLASS INSIDE"); }];
+    [summary addSubview:[[TrapSummary alloc] initWithFrame:CGRectMake(0, 0, 10, 10)]];
+    [self.view addSubview:summary];
+
+    // An element that has no action of its own, over a button the app file names.
+    TrapHostingView *over = [[TrapHostingView alloc] initWithFrame:CGRectMake(20, 520, 340, 40)];
+    TrapButton *under = [TrapButton buttonWithType:UIButtonTypeCustom];
+    under.frame = CGRectMake(0, 0, 280, 40);
+    [under addAction:[UIAction actionWithHandler:^(UIAction *a) { note(@"PRESSED UNDER THE ELEMENT"); }] forControlEvents:UIControlEventTouchUpInside];
+    [over addSubview:under];
+    [self element:@"Continue" ident:nil traits:UIAccessibilityTraitButton over:over];
+    [self.view addSubview:over];
 
     // Its meaning keeps changing between a look and the press that follows.
     UIButton *moving = [self button:@"Weather" in:self.view frame:CGRectMake(20, 420, 340, 40) act:^(UIButton *b) {

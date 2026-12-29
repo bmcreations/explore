@@ -19,6 +19,8 @@ type control struct {
 	Spoken string `json:"spoken,omitempty"`
 	// IDs is every accessibility identifier inside it, for the same purpose.
 	IDs []string `json:"ids,omitempty"`
+	// Classes is the class of every view inside it, also for that.
+	Classes []string `json:"classes,omitempty"`
 	// Cut is set when it holds more text than Spoken does.
 	Cut         bool       `json:"cut,omitempty"`
 	Destructive bool       `json:"destructive,omitempty"` // an alert button iOS draws in red

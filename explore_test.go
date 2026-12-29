@@ -77,6 +77,8 @@ func TestSkip(t *testing.T) {
 		{plain, control{Name: "cell|x#1", Class: "ImportCell"}, false, "app file"},
 		{plain, control{Label: "Files", Spoken: "Files Import a file"}, false, "app file"},
 		{plain, control{Kind: "scroll", ID: "ImportList"}, false, "app file"},
+		{plain, control{Name: "cell|x#1", Classes: []string{"UILabel", "Shop.ImportSummaryView"}}, false, "app file"},
+		{plain, control{Label: "Go on", Classes: []string{"SendButton"}}, false, ""},
 		{plain, control{Label: "Go on", IDs: []string{"deleteIcon"}}, false, "text"},
 		{plain, control{Label: "Terms", Spoken: "Terms", Cut: true}, false, "text"},
 		{plain, control{Label: "Delete account"}, false, "text"},
