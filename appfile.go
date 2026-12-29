@@ -96,6 +96,13 @@ var riskyText = regexp.MustCompile(`(?i)delete|remove|erase|wipe|clear|reset|dea
 
 var dismissText = regexp.MustCompile(`(?i)^(cancel|close|dismiss|no|not now|don['’]t allow|back|keep)\b`)
 
+// numbers says whether an entry could match a control for its number alone.
+func (f *appFile) numbers() bool {
+	return slices.ContainsFunc(f.Controls, func(e string) bool {
+		return strings.Contains(e, "#") || strings.Trim(e, "0123456789") == ""
+	})
+}
+
 // skip says why a control must not be pressed, or "" when it may be.
 func (f *appFile) skip(o *observation, c *control, switches bool) string {
 	texts := append([]string{c.Label, c.Spoken, c.ID}, c.IDs...)

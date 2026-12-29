@@ -132,6 +132,10 @@ content. Use the default to look for bugs and fast mode to map an app.
   Not Now).
 - An iOS prompt that arrives late can be recorded against the control pressed
   after the one that caused it. That control gets one more try.
+- A control that was on a screen once can go away. When nothing else there is
+  left to press, the walk looks for it five times where it was, or up to 30 times
+  if that part of the screen is scrolled away, and then stops going back for it.
+  It still presses the control if it comes into view.
 - `wipe` empties the app's containers. The keychain survives it.
 - Two runs with the same seed can differ, since the app's own timing decides
   part of the path.

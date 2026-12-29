@@ -14,6 +14,10 @@ type reply struct {
 	Op    string `json:"op"`              // press, reset, observe or stop
 	Index int    `json:"index,omitempty"` // press: which of the observation's controls
 	Ms    int64  `json:"ms,omitempty"`    // observe: wait up to this long for the app to be active
+
+	// press: the app file may forbid a control by its number among those with
+	// the same name, so the number must not have changed either.
+	Numbers bool `json:"numbers,omitempty"`
 }
 
 type move struct {
@@ -379,14 +383,14 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		index[c] = i
 		usable = append(usable, c)
 	}
-	r.brain.see(o.Controller, usable)
+	r.brain.see(o, usable)
 	w.pressing = false
 	for {
 		// With nothing left to try, what another simulator is on may still add
 		// something. This one keeps walking meanwhile, but not while a step is
 		// held: that can take long, and would use up the steps.
 		held := false
-		if len(r.brain.frontier()) == 0 && r.issued < r.req.Steps {
+		if len(r.brain.frontier()) == 0 && (o.Remote || !r.brain.offers(o, usable)) && r.issued < r.req.Steps {
 			busy := false
 			for _, other := range r.walkers {
 				busy = busy || other.pressing
@@ -441,7 +445,7 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 	if pick.Kind == "scroll" {
 		w.last.action = "scroll"
 	}
-	return &reply{Op: "press", Index: index[pick]}, nil
+	return &reply{Op: "press", Index: index[pick], Numbers: r.app.numbers()}, nil
 }
 
 // dismissals are buttons that decline an iOS prompt, tried in this order. OK

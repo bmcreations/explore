@@ -1,6 +1,10 @@
 package main
 
-import "math/rand/v2"
+import (
+	"math/rand/v2"
+	"slices"
+	"strings"
+)
 
 // brain is the map of the app that every simulator in a run shares. Controls
 // are known by controller and name, not by state, so the same row is tried
@@ -12,26 +16,49 @@ type brain struct {
 	avoid   map[string]bool              // led to a blocked screen, a crash or iOS prompts
 	prompts map[string]int               // times an iOS prompt came up after it
 	gone    map[string]int               // times it changed before the press, or opened a hidden alert
+	place   map[string]string            // where its controller was scrolled to when it was last seen
+	missed  map[string]int               // looks at its controller that didn't show it, see miss
 	sigs    map[string]bool
 	keys    map[string]bool
 }
 
 func newBrain() *brain {
 	return &brain{known: map[string]map[string]bool{}, next: map[string]map[string]string{},
-		tried: map[string]bool{}, avoid: map[string]bool{}, gone: map[string]int{}, prompts: map[string]int{}, sigs: map[string]bool{}, keys: map[string]bool{}}
+		tried: map[string]bool{}, avoid: map[string]bool{}, gone: map[string]int{}, missed: map[string]int{}, place: map[string]string{}, prompts: map[string]int{}, sigs: map[string]bool{}, keys: map[string]bool{}}
 }
 
 func controlKey(controller, name string) string { return controller + "\x00" + name }
 
-func (b *brain) see(controller string, controls []*control) {
-	k := b.known[controller]
+func (b *brain) see(o *observation, controls []*control) {
+	k := b.known[o.Controller]
 	if k == nil {
 		k = map[string]bool{}
-		b.known[controller] = k
+		b.known[o.Controller] = k
 	}
+	at := scrolledTo(o)
 	for _, c := range controls {
 		k[c.Name] = true
+		b.place[controlKey(o.Controller, c.Name)] = at
 	}
+}
+
+// scrolledTo is the page each scroll view is on, which their names end with.
+func scrolledTo(o *observation) string {
+	var pages []string
+	for _, c := range o.Controls {
+		if c.Kind == "scroll" {
+			pages = append(pages, c.Name)
+		}
+	}
+	return strings.Join(pages, "\x00")
+}
+
+// offers says whether a control on screen is still to be tried.
+func (b *brain) offers(o *observation, controls []*control) bool {
+	return slices.ContainsFunc(controls, func(c *control) bool {
+		k := controlKey(o.Controller, c.Name)
+		return !b.tried[k] && !b.avoid[k]
+	})
 }
 
 func (b *brain) led(from, name, to string) {
@@ -41,9 +68,31 @@ func (b *brain) led(from, name, to string) {
 	b.next[from][name] = to
 }
 
+// A controller is searched for a control it showed before until the control has
+// been missed maxMissed times. After that the walk no longer goes there for it,
+// and still presses it if it turns up. A look at the place it was last seen
+// counts for missedHere: five of those are enough. Elsewhere in a long list the
+// control is only out of view.
+const maxMissed, missedHere = 30, 6
+
+// miss records that none of the controller's untried controls is on screen.
+func (b *brain) miss(o *observation) {
+	at := scrolledTo(o)
+	for name := range b.known[o.Controller] {
+		k := controlKey(o.Controller, name)
+		switch {
+		case b.tried[k]:
+		case b.place[k] == at:
+			b.missed[k] += missedHere
+		default:
+			b.missed[k]++
+		}
+	}
+}
+
 func (b *brain) untried(controller string) bool {
 	for name := range b.known[controller] {
-		if k := controlKey(controller, name); !b.tried[k] && !b.avoid[k] {
+		if k := controlKey(controller, name); !b.tried[k] && !b.avoid[k] && b.missed[k] < maxMissed {
 			return true
 		}
 	}
@@ -111,6 +160,7 @@ func (p *policy) choose(b *brain, o *observation, controls []*control, justReset
 		pick = untried[p.rng.IntN(len(untried))]
 		b.tried[controlKey(o.Controller, pick.Name)] = true
 	} else {
+		b.miss(o)
 		far := b.frontier()
 		best := 1e9
 		for _, c := range usable {

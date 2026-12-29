@@ -105,8 +105,8 @@ func TestSkip(t *testing.T) {
 
 func TestPolicy(t *testing.T) {
 	b := newBrain()
-	b.see("Home", []*control{{Name: "a"}, {Name: "b"}})
-	b.see("Deep", []*control{{Name: "x"}})
+	b.see(&observation{Controller: "Home"}, []*control{{Name: "a"}, {Name: "b"}})
+	b.see(&observation{Controller: "Deep"}, []*control{{Name: "x"}})
 	b.led("Home", "a", "Deep")
 	b.led("Home", "b", "Home")
 	b.tried[controlKey("Home", "a")], b.tried[controlKey("Home", "b")] = true, true
@@ -123,6 +123,53 @@ func TestPolicy(t *testing.T) {
 	}
 	if b.frontier()["Home"] != 0 || len(b.frontier()) != 1 {
 		t.Errorf("frontier %v goes through an avoided control", b.frontier())
+	}
+}
+
+func TestAControlThatStaysAwayIsGivenUp(t *testing.T) {
+	b := newBrain()
+	b.see(&observation{Controller: "Home"}, []*control{{Name: "a"}, {Name: "rare"}})
+	b.tried[controlKey("Home", "a")] = true
+	o, p := &observation{Controller: "Home", Sig: "1"}, newPolicy(1, 0)
+	for range maxMissed / missedHere {
+		if len(b.frontier()) != 1 {
+			t.Fatal("it was given up too early")
+		}
+		p.choose(b, o, []*control{{Name: "a"}}, true)
+	}
+	if len(b.frontier()) != 0 {
+		t.Error("the walk still looks for it")
+	}
+	if got, fresh := p.choose(b, o, []*control{{Name: "a"}, {Name: "rare"}}, false); got == nil || got.Name != "rare" || !fresh {
+		t.Errorf("chose %+v, want the control that turned up again", got)
+	}
+}
+
+func TestARowFurtherDownIsNotGivenUpEarly(t *testing.T) {
+	page := func(name string) *observation {
+		return &observation{Controller: "List", Sig: name, Controls: []control{{Name: name, Kind: "scroll"}}}
+	}
+	b, p := newBrain(), newPolicy(1, 0)
+	b.see(page("p3"), []*control{{Name: "row"}})
+	for range 12 { // three trips from the top through p0 to p2 and back
+		p.choose(b, page("p0"), nil, true)
+	}
+	if len(b.frontier()) != 1 {
+		t.Error("a row was given up in looks at another part of its list")
+	}
+	for range maxMissed {
+		p.choose(b, page("p0"), nil, true)
+	}
+	if len(b.frontier()) != 0 {
+		t.Error("the walk looks for the row for ever")
+	}
+}
+
+func TestNumbersAreCheckedWhenTheAppFileHasOne(t *testing.T) {
+	for entry, want := range map[string]bool{"Continue#1": true, "#2": true, "3": true, "Continue": false, "Pay 3": false} {
+		if got := (&appFile{Controls: []string{"x", entry}}).numbers(); got != want {
+			t.Errorf("%q: %v, want %v", entry, got, want)
+		}
 	}
 }
 
