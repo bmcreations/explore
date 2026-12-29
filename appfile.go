@@ -1,0 +1,122 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// packageRe is what a bundle ID may contain. It also keeps a package name from
+// leaving the app file directories.
+var packageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$`)
+
+// appFile says what explore must leave alone in one app. A run needs one: the
+// person who writes it is the one who has looked at what the app can do.
+type appFile struct {
+	// Controllers are view controllers on which nothing is pressed. An entry
+	// matches any class name containing it, so Checkout also covers
+	// MyApp.CheckoutViewController and a SwiftUI host of CheckoutView.
+	Controllers []string `json:"controllers"`
+	// Controls are controls never pressed: any whose name or identifier
+	// contains an entry.
+	Controls []string `json:"controls"`
+	// AppGroups are containers that "wipe" empties along with the app's own.
+	AppGroups []string `json:"appGroups"`
+}
+
+type appFiles struct{ dirs []string }
+
+// load merges the package's file from every directory, so your own file adds
+// to a shipped one and can't loosen it.
+func (a appFiles) load(pkg string) (*appFile, error) {
+	if !packageRe.MatchString(pkg) {
+		return nil, fmt.Errorf("package %q is not a bundle ID", pkg)
+	}
+	var out *appFile
+	for _, dir := range a.dirs {
+		path := filepath.Join(dir, pkg+".json")
+		b, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var f appFile
+		dec := json.NewDecoder(strings.NewReader(string(b)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&f); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if f.Controllers == nil {
+			return nil, fmt.Errorf(`%s: "controllers" is missing; write [] if there is nothing to leave alone`, path)
+		}
+		for _, e := range append(append([]string{}, f.Controllers...), f.Controls...) {
+			if strings.TrimSpace(e) == "" {
+				return nil, fmt.Errorf("%s: an empty entry would match everything", path)
+			}
+		}
+		if out == nil {
+			out = &appFile{}
+		}
+		out.Controllers = append(out.Controllers, f.Controllers...)
+		out.Controls = append(out.Controls, f.Controls...)
+		out.AppGroups = append(out.AppGroups, f.AppGroups...)
+	}
+	if out == nil {
+		return nil, fmt.Errorf("no app file for %s: write %s naming the view controllers explore must leave alone",
+			pkg, filepath.Join(a.dirs[len(a.dirs)-1], pkg+".json"))
+	}
+	return out, nil
+}
+
+// blockedController returns the controller on screen that the file names.
+func (f *appFile) blockedController(o *observation) string {
+	for _, v := range append([]string{o.Controller}, o.Visible...) {
+		for _, e := range f.Controllers {
+			if strings.Contains(v, e) {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// riskyText matches wording that tends to cost money or data. It reads English
+// only and misses a button that says "Confirm", so the app file is the guard
+// and this is the net under it. Matching inside words is deliberate:
+// identifiers look like confirmSendButton.
+var riskyText = regexp.MustCompile(`(?i)delete|remove|erase|wipe|clear|reset|deactivate|log[ _-]?out|sign[ _-]?out|pay|send|buy|purchase|check[ _-]?out|\border\b|donate|tip\b|subscribe|withdraw|transfer|publish`)
+
+var dismissText = regexp.MustCompile(`(?i)^(cancel|close|dismiss|no|not now|don['’]t allow|back|keep)\b`)
+
+// skip says why a control must not be pressed, or "" when it may be.
+func (f *appFile) skip(o *observation, c *control, switches bool) string {
+	for _, e := range f.Controls {
+		if strings.Contains(c.Name, e) || strings.Contains(c.ID, e) {
+			return "app file"
+		}
+	}
+	if c.Kind == "scroll" {
+		return ""
+	}
+	if c.Kind == "switch" && !switches {
+		return "switch"
+	}
+	if riskyText.MatchString(c.Label) || riskyText.MatchString(c.ID) || riskyText.MatchString(c.Spoken) {
+		return "text"
+	}
+	if c.Destructive {
+		return "destructive"
+	}
+	// "Send $5?" with Cancel and Confirm: the button alone doesn't say.
+	if o.IsAlert && riskyText.MatchString(o.Alert) && !dismissText.MatchString(c.Label) {
+		return "alert text"
+	}
+	return ""
+}

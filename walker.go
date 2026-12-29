@@ -1,0 +1,476 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// reply tells the library what to do next.
+type reply struct {
+	Op    string `json:"op"`              // press, reset, observe or stop
+	Index int    `json:"index,omitempty"` // press: which of the observation's controls
+	Ms    int64  `json:"ms,omitempty"`    // observe: wait up to this long for the app to be active
+}
+
+type move struct {
+	action  string
+	control *control
+	fresh   bool
+}
+
+type hold struct {
+	n       int
+	release chan struct{}
+	same    chan bool
+}
+
+// walker drives one simulator. Its loop owns every field but the ones marked.
+type walker struct {
+	run    *run
+	target string
+	policy *policy
+	conns  chan *agentConn
+	conn   *agentConn
+
+	last       move
+	at         string // state key and controller the last move started from
+	atCtl      string
+	joined     bool // counted towards the start
+	prompted   bool // an iOS prompt was already given its chance to go away
+	relaunches int
+	barren     int
+
+	// Guarded by run.mu.
+	token     string // names the current launch; "" when none is wanted
+	expecting bool   // a launch we asked for has not reached /launch-spec yet
+	wiping    bool
+	pressing  bool // a control tried for the first time has not settled yet
+	hold      *hold
+}
+
+var (
+	errStopped = errors.New("run stopped")
+	errLost    = errors.New("the app went away")
+)
+
+func (w *walker) loop() {
+	defer func() {
+		w.run.mu.Lock()
+		w.token, w.expecting = "", false
+		w.run.mu.Unlock()
+		if w.conn != nil {
+			w.conn.send(reply{Op: "stop"})
+			w.conn.close()
+		}
+	}()
+	w.last = move{action: "launch"}
+	if !w.launch(w.run.req.Wipe) {
+		return
+	}
+	wait := w.firstWait()
+	for {
+		o, err := w.next(wait)
+		wait = w.run.t.Silent
+		if err == nil {
+			var out *reply
+			if out, err = w.handle(o); err == nil && out != nil {
+				if out.Op == "stop" {
+					return
+				}
+				if w.conn.send(*out) != nil {
+					err = errLost
+				}
+			}
+			if err == nil && out == nil { // relaunched
+				wait = w.firstWait()
+			}
+		}
+		switch {
+		case errors.Is(err, errStopped):
+			return
+		case err != nil:
+			w.lost()
+			if !w.relaunch() {
+				return
+			}
+			wait = w.firstWait()
+		}
+	}
+}
+
+func (w *walker) firstWait() time.Duration {
+	return w.run.t.Connect + time.Duration(*w.run.req.WarmupMs)*time.Millisecond
+}
+
+// launch starts the app through loupe with this extension named, and waits for
+// the library to call back. false means the run is over.
+func (w *walker) launch(wipe bool) bool {
+	r := w.run
+	if w.conn != nil {
+		w.conn.close()
+		w.conn = nil
+	}
+	r.mu.Lock()
+	w.token, w.expecting, w.wiping = randomHex(16), true, wipe
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	go func() {
+		select {
+		case <-r.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	err := r.loupe.launch(ctx, r.who, w.target, r.req.Package, append([]string{r.name}, r.req.With...))
+	if err != nil {
+		r.stop(fmt.Sprintf("launching on %s: %v", w.target, err))
+		return false
+	}
+	for {
+		select {
+		case c := <-w.conns:
+			r.mu.Lock()
+			current := c.token == w.token
+			r.mu.Unlock()
+			if !current {
+				c.close()
+				continue
+			}
+			w.conn = c
+			return true
+		case <-r.done:
+			return false
+		case <-time.After(r.t.Connect):
+			r.stop("the library never called back from " + w.target)
+			return false
+		}
+	}
+}
+
+func (w *walker) relaunch() bool {
+	r := w.run
+	w.relaunches++
+	w.barren++
+	switch {
+	case r.stopped():
+		return false
+	case w.barren > maxBarren:
+		r.stop(fmt.Sprintf("%s stopped getting anywhere after a launch", w.target))
+		return false
+	case w.relaunches > maxRelaunches:
+		r.stop(fmt.Sprintf("relaunched %s %d times", w.target, maxRelaunches))
+		return false
+	}
+	w.last, w.prompted = move{action: "relaunch"}, false
+	return w.launch(false)
+}
+
+func (w *walker) next(wait time.Duration) (*observation, error) {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-w.run.done:
+		return nil, errStopped
+	default:
+	}
+	select {
+	case o, ok := <-w.conn.in:
+		if !ok {
+			return nil, errLost
+		}
+		return o, nil
+	case <-w.run.done:
+		return nil, errStopped
+	case <-t.C:
+		return nil, errLost
+	}
+}
+
+// lost records the control that was pressed when the app crashed or hung.
+func (w *walker) lost() {
+	r := w.run
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	w.pressing = false
+	w.boundaryLocked("lost")
+}
+
+func (w *walker) boundaryLocked(why string) {
+	if w.run.stopped() {
+		return
+	}
+	if w.last.control != nil {
+		b, k := w.run.brain, controlKey(w.atCtl, w.last.control.Name)
+		// A prompt can come up late and swallow the press after the one that
+		// caused it. iOS asks for a permission once, so after the first prompt
+		// the control gets another try.
+		if b.prompts[k]++; why == "prompt" && b.prompts[k] == 1 {
+			delete(b.tried, k)
+		} else {
+			b.avoid[k] = true
+		}
+	}
+	w.run.addLocked(step{Target: w.target, Action: w.last.action, Control: w.last.control,
+		From: w.at, FromController: w.atCtl, Boundary: why})
+	w.last = move{action: "change"}
+}
+
+// handle takes a settled observation and answers with the next action. A nil
+// reply means the app was relaunched instead.
+func (w *walker) handle(o *observation) (*reply, error) {
+	r := w.run
+	if len(o.Problems) > 0 {
+		r.stop("the library can't run here: missing " + strings.Join(o.Problems, ", "))
+		return nil, errStopped
+	}
+	if !o.Active {
+		return w.prompt()
+	}
+	w.prompted = false
+	if !w.joined {
+		w.joined = true
+		r.mu.Lock()
+		if r.ready++; r.ready == len(r.walkers) {
+			r.started = time.Now()
+			r.last = r.started
+			close(r.begin)
+			r.notifyLocked()
+		}
+		r.mu.Unlock()
+		select {
+		case <-r.begin:
+		case <-r.done:
+			return nil, errStopped
+		}
+	}
+
+	key := o.stateKey()
+	blocked := r.app.blockedController(o)
+	s := step{Target: w.target, Action: w.last.action, Control: w.last.control, From: w.at, FromController: w.atCtl,
+		To: key, Controller: o.Controller, Sig: o.Sig, Alert: o.IsAlert, Sheet: o.Sheet, Timeout: o.Timeout,
+		Gone: o.Result == "gone", SettleMs: o.SettleMs}
+
+	r.mu.Lock()
+	if r.stopped() {
+		r.mu.Unlock()
+		return nil, errStopped
+	}
+	w.pressing = false
+	if c := w.last.control; c != nil {
+		k := controlKey(w.atCtl, c.Name)
+		switch {
+		case blocked != "":
+			r.brain.avoid[k] = true
+		case !s.Gone:
+			r.brain.led(w.atCtl, c.Name, o.Controller)
+		}
+		// UIKit keeps an app's alert hidden while iOS brings up a prompt of its
+		// own, so what the control opens has yet to be seen.
+		hidden := o.IsAlert && len(o.Controls) == 0 && !o.Remote
+		if (s.Gone || hidden) && w.last.fresh && blocked == "" {
+			if r.brain.gone[k]++; r.brain.gone[k] < 3 {
+				delete(r.brain.tried, k)
+			}
+		}
+	}
+	s.New = !r.brain.keys[key]
+	r.brain.keys[key], r.brain.sigs[o.Sig] = true, true
+	if blocked != "" {
+		s.Boundary = "blocked"
+	}
+	var h *hold
+	if s.New && blocked == "" && r.req.Hold {
+		s.Held = true
+		h = &hold{n: len(r.steps) + 1, release: make(chan struct{}), same: make(chan bool, 1)}
+		w.hold = h
+	}
+	r.addLocked(s)
+	r.mu.Unlock()
+	was := w.last.action
+	w.at, w.atCtl = key, o.Controller
+
+	if blocked != "" {
+		return w.leave(o, blocked, was)
+	}
+	w.barren = 0
+	if h != nil {
+		now, err := w.await(h)
+		if err != nil {
+			return nil, err
+		}
+		same := now.Active && now.stateKey() == key
+		h.same <- same
+		if !same {
+			w.last = move{action: "change"}
+			return w.handle(now)
+		}
+		o = now
+	}
+	return w.decide(o, was)
+}
+
+// await holds the walk until the caller releases it, then looks again.
+func (w *walker) await(h *hold) (*observation, error) {
+	select {
+	case <-h.release:
+	case <-w.run.done:
+		return nil, errStopped
+	case <-w.conn.gone:
+		w.run.mu.Lock()
+		w.hold = nil
+		w.run.mu.Unlock()
+		h.same <- false
+		return nil, errLost
+	case <-time.After(w.run.t.Hold):
+		w.run.stop(fmt.Sprintf("step %d was held and nobody released it", h.n))
+		return nil, errStopped
+	}
+	if err := w.conn.send(reply{Op: "observe"}); err != nil {
+		h.same <- false
+		return nil, errLost
+	}
+	o, err := w.next(w.run.t.Silent)
+	if err != nil {
+		h.same <- false
+	}
+	return o, err
+}
+
+// leave gets off a screen the app file names without pressing anything on it.
+func (w *walker) leave(o *observation, blocked, was string) (*reply, error) {
+	switch was {
+	case "launch", "relaunch":
+		w.run.stop(fmt.Sprintf("the app opens on %s, which its app file blocks", blocked))
+		return nil, errStopped
+	case "reset":
+		if !w.relaunch() {
+			return nil, errStopped
+		}
+		return nil, nil
+	}
+	w.last = move{action: "reset"}
+	return &reply{Op: "reset"}, nil
+}
+
+func (w *walker) decide(o *observation, was string) (*reply, error) {
+	r := w.run
+	r.mu.Lock()
+	var usable []*control
+	index := map[*control]int{}
+	for i := range o.Controls {
+		c := &o.Controls[i]
+		if why := r.app.skip(o, c, r.req.Switches); why != "" {
+			r.skips[skipped{o.Controller, c.Name, why}] = true
+			continue
+		}
+		index[c] = i
+		usable = append(usable, c)
+	}
+	r.brain.see(o.Controller, usable)
+	// With nothing left to try, a control another simulator is trying for the
+	// first time may still open something.
+	for len(r.brain.frontier()) == 0 && r.issued < r.req.Steps {
+		busy := false
+		for _, other := range r.walkers {
+			busy = busy || other.pressing
+		}
+		if !busy {
+			r.stopLocked("nothing left to press")
+		}
+		if r.stopped() {
+			r.mu.Unlock()
+			return nil, errStopped
+		}
+		changed := r.changed
+		r.mu.Unlock()
+		select {
+		case <-changed:
+		case <-r.done:
+		}
+		r.mu.Lock()
+	}
+	if r.issued >= r.req.Steps {
+		// The others may still have a step settling.
+		if r.finished++; r.finished == len(r.walkers) {
+			r.stopLocked("step budget")
+		}
+		r.mu.Unlock()
+		return &reply{Op: "stop"}, nil
+	}
+	var pick *control
+	fresh := false
+	if !o.Remote { // another process's view covers the app
+		pick, fresh = w.policy.choose(r.brain, o, usable, was == "reset")
+	}
+	if pick == nil && was == "reset" {
+		r.mu.Unlock()
+		if !w.relaunch() {
+			return nil, errStopped
+		}
+		return nil, nil
+	}
+	r.issued++
+	w.pressing = fresh
+	r.mu.Unlock()
+	if pick == nil {
+		w.last = move{action: "reset"}
+		return &reply{Op: "reset"}, nil
+	}
+	w.last = move{action: "press", control: pick, fresh: fresh}
+	if pick.Kind == "scroll" {
+		w.last.action = "scroll"
+	}
+	return &reply{Op: "press", Index: index[pick]}, nil
+}
+
+// dismissals are buttons that decline an iOS prompt, tried in this order. OK
+// is last: it is the only button on an alert that asks nothing.
+var dismissals = []string{"Don’t Allow", "Don't Allow", "Not Now", "Cancel", "Close", "OK"}
+
+// prompt deals with iOS covering the app: a permission alert, a passcode
+// sheet, another app. Nothing is pressed in the app until it is active again.
+func (w *walker) prompt() (*reply, error) {
+	r := w.run
+	r.mu.Lock()
+	w.pressing = false
+	if !w.prompted {
+		w.boundaryLocked("prompt")
+	}
+	r.mu.Unlock()
+	if w.prompted {
+		if !w.relaunch() {
+			return nil, errStopped
+		}
+		return nil, nil
+	}
+	w.prompted = true
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if labels, err := r.loupe.labels(ctx, r.who, w.target); err == nil {
+		for _, text := range dismissals {
+			if labels[text] && r.loupe.tapText(ctx, r.who, w.target, text) == nil {
+				break
+			}
+		}
+	}
+	return &reply{Op: "observe", Ms: r.t.Dismiss.Milliseconds()}, nil
+}
+
+// agentConn is the open connection from the library inside one launch.
+type agentConn struct {
+	token string
+	in    chan *observation // closed when the app goes away
+	gone  chan struct{}
+	write func([]byte) error
+	close func()
+}
+
+func (c *agentConn) send(m reply) error {
+	b, _ := json.Marshal(m)
+	return c.write(append(b, '\n'))
+}

@@ -1,0 +1,118 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestStateKey(t *testing.T) {
+	base := observation{Controller: "Settings", Controls: []control{{Kind: "view", Class: "Cell", ID: "a", Label: "On"}, {Kind: "view", Class: "Cell", ID: "b"}}}
+	same := observation{Controller: "Settings", Sig: "x", Controls: []control{{Kind: "view", Class: "Cell", ID: "b"}, {Kind: "view", Class: "Cell", ID: "a", Label: "Off"},
+		{Kind: "view", Class: "Cell", ID: "a"}, {Kind: "view", Class: "Cell", Label: "no id"}, {Kind: "scroll", Class: "Table", ID: "t"}}}
+	if base.stateKey() != same.stateKey() {
+		t.Error("text, order, repeats, scroll views and unidentified controls must not change the key")
+	}
+	more := observation{Controller: "Settings", Controls: append([]control{{Kind: "view", Class: "Cell", ID: "c"}}, base.Controls...)}
+	other := observation{Controller: "Home", Controls: base.Controls}
+	if base.stateKey() == more.stateKey() || base.stateKey() == other.stateKey() {
+		t.Error("another control or controller is another state")
+	}
+	x := observation{Controller: "A", Controls: []control{{Class: "B", Label: "one"}}}
+	y := observation{Controller: "A", Controls: []control{{Class: "B", Label: "two"}}}
+	if x.stateKey() == y.stateKey() {
+		t.Error("labels must tell states apart when nothing has an identifier")
+	}
+}
+
+func TestAppFiles(t *testing.T) {
+	shipped, mine := t.TempDir(), t.TempDir()
+	files := appFiles{dirs: []string{shipped, mine}}
+	write := func(dir, pkg, body string) {
+		if err := os.WriteFile(filepath.Join(dir, pkg+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pkg, body := range map[string]string{"none": "", "nokey": `{}`, "empty": `{"controllers":[""]}`, "typo": `{"controllers":[],"control":["x"]}`} {
+		if body != "" {
+			write(shipped, pkg, body)
+		}
+		if _, err := files.load(pkg); err == nil {
+			t.Errorf("%s: loaded", pkg)
+		}
+	}
+	if _, err := files.load("../shipped/none"); err == nil || !strings.Contains(err.Error(), "bundle ID") {
+		t.Errorf("a path passed for a package: %v", err)
+	}
+	write(shipped, "a.b", `{"controllers":["Checkout"],"controls":["Import"]}`)
+	write(mine, "a.b", `{"controllers":["Wallet"],"appGroups":["group.a"]}`)
+	f, err := files.load("a.b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"My.CheckoutViewController", "My.WalletView"} {
+		if f.blockedController(&observation{Controller: "Home", Visible: []string{"Home", c}}) != c {
+			t.Errorf("%s behind another controller is not blocked", c)
+		}
+	}
+	if f.blockedController(&observation{Controller: "Home"}) != "" {
+		t.Error("Home is blocked")
+	}
+}
+
+func TestSkip(t *testing.T) {
+	f := &appFile{Controls: []string{"Import"}}
+	plain := &observation{}
+	alert := &observation{IsAlert: true, Alert: "Send $5 to Ada?"}
+	for _, c := range []struct {
+		o        *observation
+		c        control
+		switches bool
+		want     string
+	}{
+		{plain, control{Name: "Cell|History#1", Label: "History"}, false, ""},
+		{plain, control{Name: "Cell|x#1", ID: "ImportRow"}, false, "app file"},
+		{plain, control{Label: "Delete account"}, false, "text"},
+		{plain, control{Label: "Log Out"}, false, "text"},
+		{plain, control{ID: "confirmSendButton"}, false, "text"},
+		{plain, control{Label: "Sign out"}, false, "text"},
+		{plain, control{Label: "Erase All"}, false, "text"},
+		{plain, control{ID: "placeOrder", Spoken: "Place order"}, false, "text"},
+		{plain, control{Label: "Border style"}, false, ""},
+		{plain, control{Label: "Go ahead", Destructive: true}, false, "destructive"},
+		{plain, control{Label: "Remove", Spoken: "Remove Deletes your account"}, false, "text"},
+		{plain, control{Kind: "switch", Label: "Dark"}, false, "switch"},
+		{plain, control{Kind: "switch", Label: "Dark"}, true, ""},
+		{plain, control{Kind: "scroll", ID: "paymentsList"}, false, ""},
+		{alert, control{Label: "Confirm"}, false, "alert text"},
+		{alert, control{Label: "Cancel"}, false, ""},
+	} {
+		if got := f.skip(c.o, &c.c, c.switches); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.c, got, c.want)
+		}
+	}
+}
+
+func TestPolicy(t *testing.T) {
+	b := newBrain()
+	b.see("Home", []*control{{Name: "a"}, {Name: "b"}})
+	b.see("Deep", []*control{{Name: "x"}})
+	b.led("Home", "a", "Deep")
+	b.led("Home", "b", "Home")
+	b.tried[controlKey("Home", "a")], b.tried[controlKey("Home", "b")] = true, true
+	o := &observation{Controller: "Home", Sig: "1"}
+	home := []*control{{Name: "a"}, {Name: "b"}}
+	if got, fresh := newPolicy(1, 0).choose(b, o, home, false); got == nil || got.Name != "a" || fresh {
+		t.Errorf("chose %+v, want a: it leads to an untried control", got)
+	}
+	b.avoid[controlKey("Home", "a")] = true
+	for range 20 {
+		if got, _ := newPolicy(1, 0).choose(b, o, home, true); got == nil || got.Name == "a" {
+			t.Fatalf("chose %+v, which leads somewhere explore must not go", got)
+		}
+	}
+	if b.frontier()["Home"] != 0 || len(b.frontier()) != 1 {
+		t.Errorf("frontier %v goes through an avoided control", b.frontier())
+	}
+}

@@ -1,0 +1,327 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Timings a test shortens.
+type timings struct {
+	Claim      time.Duration // how often the caller's claim is renewed
+	HumanQuiet time.Duration // a person's touch within this stops the run
+	Hold       time.Duration // a held step nobody releases ends the run
+	Silent     time.Duration // an app that says nothing for this long is lost
+	Connect    time.Duration // from the launch to the first observation, warm-up aside
+	Dismiss    time.Duration // how long an iOS prompt gets to go away
+}
+
+var defaultTimings = timings{Claim: time.Second, HumanQuiet: 2 * time.Second, Hold: 10 * time.Second,
+	Silent: 15 * time.Second, Connect: 60 * time.Second, Dismiss: 3 * time.Second}
+
+const (
+	maxRelaunches = 10 // per simulator
+	maxBarren     = 3  // relaunches in a row with no step between them
+)
+
+type runRequest struct {
+	Target   string   `json:"target"`
+	Targets  []string `json:"targets"` // several simulators sharing one map
+	Package  string   `json:"package"`
+	With     []string `json:"with"`      // other extensions to load in the same launch
+	Steps    int      `json:"steps"`     // default 400
+	Seconds  int      `json:"seconds"`   // default 300
+	Seed     uint64   `json:"seed"`      // default 1
+	WarmupMs *int     `json:"warmupMs"`  // from launch to the first look; default 3000
+	Switches bool     `json:"switches"`  // press switches; they can change saved settings
+	Hold     bool     `json:"holdOnNew"` // pause on each state seen for the first time
+	Fast     bool     `json:"fast"`      // no animations, keyboard or web pages; can hide bugs
+	Wipe     bool     `json:"wipe"`      // empty the app's data before the first launch
+}
+
+// step is one thing explore did, or a change it saw, and where that led.
+type step struct {
+	N              int      `json:"n"`
+	Target         string   `json:"target"`
+	AtMs           int64    `json:"atMs"`
+	Action         string   `json:"action"` // launch, press, scroll, reset, relaunch or change
+	Control        *control `json:"control,omitempty"`
+	From           string   `json:"from,omitempty"`
+	FromController string   `json:"fromController,omitempty"`
+	To             string   `json:"to,omitempty"`
+	Controller     string   `json:"controller,omitempty"`
+	Sig            string   `json:"sig,omitempty"`
+	New            bool     `json:"new"`
+	Held           bool     `json:"held,omitempty"`
+	Alert          bool     `json:"alert,omitempty"`
+	Sheet          bool     `json:"sheet,omitempty"`
+	Timeout        bool     `json:"timeout,omitempty"`
+	Gone           bool     `json:"gone,omitempty"`     // the control had changed; nothing was pressed
+	Boundary       string   `json:"boundary,omitempty"` // prompt, blocked or lost
+	SettleMs       float64  `json:"settleMs"`
+}
+
+type skipped struct {
+	Controller string `json:"controller"`
+	Control    string `json:"control"`
+	Why        string `json:"why"`
+}
+
+type runStatus struct {
+	ID          string    `json:"id"`
+	Status      string    `json:"status"` // starting, running or stopped
+	Reason      string    `json:"reason,omitempty"`
+	Package     string    `json:"package"`
+	Targets     []string  `json:"targets"`
+	Steps       int       `json:"steps"`
+	States      int       `json:"states"` // distinct state keys
+	Looks       int       `json:"looks"`  // distinct screens counting text and switch positions
+	Controllers int       `json:"controllers"`
+	Timeouts    int       `json:"timeouts"`
+	ElapsedMs   int64     `json:"elapsedMs"`
+	Skipped     []skipped `json:"skipped"`
+	Boundaries  []step    `json:"boundaries"`
+}
+
+type run struct {
+	id    string
+	req   runRequest
+	who   caller
+	app   *appFile
+	loupe *loupeClient
+	name  string // explore's own name in "with"
+	t     timings
+	log   io.WriteCloser
+	done  chan struct{}
+	begin chan struct{} // closed when every simulator is ready
+
+	mu       sync.Mutex
+	changed  chan struct{} // closed and replaced whenever steps or status change
+	brain    *brain
+	steps    []step
+	issued   int
+	reason   string
+	started  time.Time
+	last     time.Time
+	skips    map[skipped]bool
+	walkers  []*walker
+	ready    int
+	finished int
+}
+
+func newRun(id string, req runRequest, who caller, app *appFile, loupe *loupeClient, name string, t timings, log io.WriteCloser) *run {
+	r := &run{id: id, req: req, who: who, app: app, loupe: loupe, name: name, t: t, log: log,
+		done: make(chan struct{}), begin: make(chan struct{}), changed: make(chan struct{}),
+		brain: newBrain(), skips: map[skipped]bool{}}
+	for i, target := range req.Targets {
+		r.walkers = append(r.walkers, &walker{run: r, target: target, conns: make(chan *agentConn, 1), policy: newPolicy(req.Seed, i)})
+	}
+	return r
+}
+
+// normalize fills defaults and refuses what a run can't do.
+func (q *runRequest) normalize() error {
+	if q.Target != "" {
+		q.Targets = append(q.Targets, q.Target)
+		q.Target = ""
+	}
+	if len(q.Targets) == 0 || len(q.Targets) > 8 {
+		return errors.New("name 1 to 8 simulators in target or targets")
+	}
+	seen := map[string]bool{}
+	for _, t := range q.Targets {
+		if !targetRe.MatchString(t) {
+			return fmt.Errorf("target %q is not a simulator on this Mac (sim:<udid>)", t)
+		}
+		if seen[t] {
+			return fmt.Errorf("target %q is named twice", t)
+		}
+		seen[t] = true
+	}
+	if q.Steps == 0 {
+		q.Steps = 400
+	}
+	if q.Seconds == 0 {
+		q.Seconds = 300
+	}
+	if q.Seed == 0 {
+		q.Seed = 1
+	}
+	if q.WarmupMs == nil {
+		ms := 3000
+		q.WarmupMs = &ms
+	}
+	if q.Steps < 0 || q.Steps > 20000 || q.Seconds < 0 || q.Seconds > 3600 || *q.WarmupMs < 0 || *q.WarmupMs > 60000 {
+		return errors.New("steps is at most 20000, seconds 3600 and warmupMs 60000")
+	}
+	return nil
+}
+
+// checkClaim renews the caller's claim and says why the run can't have the
+// simulator, or "". A press inside the app never passes loupe's claim check,
+// so this is the only thing that stops one on a simulator someone else took.
+func (r *run) checkClaim(ctx context.Context, target string) string {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ago, err := r.loupe.claim(ctx, r.who, target)
+	if err != nil {
+		return fmt.Sprintf("lost %s: %v", target, err)
+	}
+	if ago >= 0 && ago < r.t.HumanQuiet {
+		return fmt.Sprintf("a person touched %s", target)
+	}
+	return ""
+}
+
+func (r *run) start() {
+	for _, w := range r.walkers {
+		go func() {
+			for {
+				select {
+				case <-r.done:
+					return
+				case <-time.After(r.t.Claim):
+				}
+				if why := r.checkClaim(context.Background(), w.target); why != "" {
+					r.stop(why)
+				}
+			}
+		}()
+		go w.loop()
+	}
+	go func() {
+		select {
+		case <-r.begin:
+		case <-r.done:
+			return
+		}
+		select {
+		case <-r.done:
+		case <-time.After(time.Duration(r.req.Seconds) * time.Second):
+			r.stop("time limit")
+		}
+	}()
+}
+
+func (r *run) stopped() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *run) stop(reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopLocked(reason)
+}
+
+func (r *run) stopLocked(reason string) {
+	if r.stopped() {
+		return
+	}
+	r.reason = reason
+	close(r.done)
+	r.log.Close()
+	r.notifyLocked()
+}
+
+func (r *run) notifyLocked() {
+	close(r.changed)
+	r.changed = make(chan struct{})
+}
+
+func (r *run) addLocked(s step) step {
+	s.N = len(r.steps) + 1
+	r.last = time.Now()
+	if !r.started.IsZero() {
+		s.AtMs = r.last.Sub(r.started).Milliseconds()
+	}
+	r.steps = append(r.steps, s)
+	if b, err := json.Marshal(s); err == nil && !r.stopped() {
+		r.log.Write(append(b, '\n'))
+	}
+	r.notifyLocked()
+	return s
+}
+
+func (r *run) status() runStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := runStatus{ID: r.id, Status: "starting", Reason: r.reason, Package: r.req.Package, Targets: r.req.Targets,
+		Steps: len(r.steps), States: len(r.brain.keys), Looks: len(r.brain.sigs), Controllers: len(r.brain.known),
+		Skipped: []skipped{}, Boundaries: []step{}}
+	if !r.started.IsZero() {
+		st.Status = "running"
+		st.ElapsedMs = r.last.Sub(r.started).Milliseconds()
+	}
+	if r.stopped() {
+		st.Status = "stopped"
+	}
+	for s := range r.skips {
+		st.Skipped = append(st.Skipped, s)
+	}
+	slices.SortFunc(st.Skipped, func(a, b skipped) int {
+		return strings.Compare(a.Controller+"\x00"+a.Control, b.Controller+"\x00"+b.Control)
+	})
+	for _, s := range r.steps {
+		if s.Boundary != "" {
+			st.Boundaries = append(st.Boundaries, s)
+		}
+		if s.Timeout {
+			st.Timeouts++
+		}
+	}
+	return st
+}
+
+// stepsAfter waits until there is a step past n, the run stops or ctx ends.
+func (r *run) stepsAfter(ctx context.Context, n int) []step {
+	for {
+		r.mu.Lock()
+		out, changed := []step{}, r.changed
+		if n < len(r.steps) {
+			out = append(out, r.steps[max(n, 0):]...)
+		}
+		r.mu.Unlock()
+		if len(out) > 0 || r.stopped() {
+			return out
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return out
+		}
+	}
+}
+
+// release lets a held step go. same is whether the app still shows the state
+// the step reported, so a caller knows if what it captured is that state.
+func (r *run) release(n int) (same, held bool) {
+	r.mu.Lock()
+	var h *hold
+	for _, w := range r.walkers {
+		if w.hold != nil && w.hold.n == n {
+			h, w.hold = w.hold, nil
+		}
+	}
+	r.mu.Unlock()
+	if h == nil {
+		return false, false
+	}
+	close(h.release)
+	select {
+	case same = <-h.same:
+		return same, true
+	case <-r.done:
+		return false, true
+	}
+}

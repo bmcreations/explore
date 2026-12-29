@@ -1,0 +1,556 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	simA = "sim:00000000-0000-0000-0000-00000000000A"
+	simB = "sim:00000000-0000-0000-0000-00000000000B"
+)
+
+// screen is one screen of a fake app: control name to what pressing it does.
+// "!" is a crash, "?" an iOS prompt, "~" an iOS prompt that comes up late and
+// swallows the next press, else the next screen.
+type screen map[string]string
+
+// world is a fake loupe and the fake apps it launches.
+type world struct {
+	t        *testing.T
+	srv      *httptest.Server
+	loupe    *httptest.Server
+	app      map[string]screen
+	root     string
+	slow     time.Duration
+	mu       sync.Mutex
+	presses  []string
+	tapped   []string
+	prompt   map[string]bool // target -> an iOS prompt is up
+	stubborn bool            // the prompt ignores taps
+	garbage  bool
+	late     bool
+	hidden   int // how many times the "Alert" screen comes up without its buttons
+	claim    func() (int, string)
+	specs    []map[string]string
+}
+
+func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
+	w := &world{t: t, app: app, root: "Home", prompt: map[string]bool{}, claim: func() (int, string) { return 200, `{}` }}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/claims", func(rw http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Loupe-Session") != "s1" || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("claim sent as %q", r.Header.Get("X-Loupe-Session"))
+		}
+		w.mu.Lock()
+		code, body := w.claim()
+		w.mu.Unlock()
+		if strings.Contains(body, `"handsOff"`) && r.URL.Query().Get("wait") == "" {
+			code, body = 200, `{}` // as loupe does: only a claim that waits is refused
+		}
+		rw.WriteHeader(code)
+		io.WriteString(rw, body)
+	})
+	mux.HandleFunc("GET /api/ui", func(rw http.ResponseWriter, r *http.Request) {
+		io.WriteString(rw, `{"nodes":[{"class":"Application","children":[{"text":"Allow Once"},{"text":"Don’t Allow"}]}]}`)
+	})
+	mux.HandleFunc("POST /api/input", func(rw http.ResponseWriter, r *http.Request) {
+		target := r.URL.Query().Get("target")
+		var b struct {
+			Action, Package string
+			With            []string
+			Match           struct{ Text string }
+		}
+		json.NewDecoder(r.Body).Decode(&b)
+		if b.Action == "tap" {
+			w.mu.Lock()
+			w.tapped = append(w.tapped, b.Match.Text)
+			w.prompt[target] = w.stubborn
+			w.mu.Unlock()
+			return
+		}
+		env := w.spec(target, b.Package)
+		if env == nil {
+			t.Errorf("launch on %s got no library", target)
+			return
+		}
+		w.mu.Lock()
+		w.specs = append(w.specs, env)
+		w.prompt[target] = false
+		w.mu.Unlock()
+		go w.runApp(target, env["EXPLORE_TOKEN"])
+	})
+	w.loupe = httptest.NewTLSServer(mux)
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "apps"), 0o700)
+	os.WriteFile(filepath.Join(dir, "apps", "a.b.json"), []byte(appFileBody), 0o600)
+	lc, err := newLoupe(w.loupe.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newServer(serverConfig{Name: "explore", Token: "tok", Secret: "sec", DataDir: dir, Loupe: lc,
+		Apps: appFiles{dirs: []string{filepath.Join(dir, "apps")}}, Build: func() (string, error) { return "/lib.dylib", nil },
+		Timings: &timings{Claim: 20 * time.Millisecond, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
+			Silent: time.Second, Connect: 2 * time.Second, Dismiss: 50 * time.Millisecond}})
+	w.srv = httptest.NewServer(s.handler())
+	t.Cleanup(func() {
+		s.mu.Lock()
+		for _, r := range s.runs {
+			r.stop("test over")
+		}
+		s.mu.Unlock()
+		w.srv.Close()
+		w.loupe.Close()
+	})
+	return w
+}
+
+func (w *world) spec(target, pkg string) map[string]string {
+	b, _ := json.Marshal(map[string]string{"target": target, "platform": "ios-simulator", "package": pkg})
+	resp, err := http.Post(w.srv.URL+"/launch-spec", "application/json", bytes.NewReader(b))
+	if err != nil {
+		w.t.Error(err)
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	var out struct{ Env map[string]string }
+	json.NewDecoder(resp.Body).Decode(&out)
+	return out.Env
+}
+
+func (w *world) dial(token string) (net.Conn, *bufio.Reader, string) {
+	c, err := net.Dial("tcp", strings.TrimPrefix(w.srv.URL, "http://"))
+	if err != nil {
+		w.t.Error(err)
+		return nil, nil, ""
+	}
+	fmt.Fprintf(c, "GET /agent HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: explore\r\nX-Explore-Token: %s\r\n\r\n", token)
+	r := bufio.NewReader(c)
+	status, _ := r.ReadString('\n')
+	for {
+		l, err := r.ReadString('\n')
+		if err != nil || l == "\r\n" {
+			return c, r, status
+		}
+	}
+}
+
+func (w *world) runApp(target, token string) {
+	c, r, _ := w.dial(token)
+	if c == nil {
+		return
+	}
+	defer c.Close()
+	if w.garbage {
+		io.WriteString(c, "{\"active\":1}\n")
+	}
+	at, stack := w.root, []string{}
+	enc := json.NewEncoder(c)
+	for {
+		var names []string
+		o := observation{Active: true, Controller: at, Sig: at, Result: "ok"}
+		w.mu.Lock()
+		o.Active = !w.prompt[target]
+		w.mu.Unlock()
+		shown := w.app[at]
+		if o.IsAlert = at == "Alert"; o.IsAlert && w.hidden > 0 {
+			w.hidden--
+			shown = nil
+		}
+		for n := range shown {
+			names = append(names, n)
+			kind := "view"
+			if strings.HasPrefix(n, "sw") {
+				kind = "switch"
+			}
+			o.Controls = append(o.Controls, control{Name: n, Kind: kind, Class: "B", ID: n, Label: n})
+		}
+		if enc.Encode(o) != nil {
+			return
+		}
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var m reply
+		json.Unmarshal(line, &m)
+		time.Sleep(w.slow)
+		switch m.Op {
+		case "stop":
+			return
+		case "reset":
+			at, stack = w.root, nil
+		case "press":
+			n := names[m.Index]
+			w.mu.Lock()
+			if w.late {
+				w.late, w.prompt[target] = false, true
+				w.mu.Unlock()
+				continue
+			}
+			w.presses = append(w.presses, at+"/"+n)
+			to := w.app[at][n]
+			switch to[0] {
+			case '!':
+				w.mu.Unlock()
+				return
+			case '?':
+				w.prompt[target] = true
+			case '~':
+				w.late = !slices.Contains(w.presses[:len(w.presses)-1], at+"/"+n) // iOS asks once
+			default:
+				stack = append(stack, at)
+				at = to
+			}
+			w.mu.Unlock()
+		}
+	}
+}
+
+func (w *world) call(method, path, body string, out any) int {
+	req, _ := http.NewRequest(method, w.srv.URL+path, strings.NewReader(body))
+	req.Header.Set("X-Loupe-Proxy-Secret", "sec")
+	req.Header.Set("X-Loupe-Agent", "claude")
+	req.Header.Set("X-Loupe-Session", "s1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	return resp.StatusCode
+}
+
+func (w *world) start(body string) string {
+	w.t.Helper()
+	var st runStatus
+	var raw json.RawMessage
+	if code := w.call("POST", "/v1/runs", body, &raw); code != http.StatusCreated {
+		w.t.Fatalf("starting a run: %d %s", code, raw)
+	}
+	json.Unmarshal(raw, &st)
+	return st.ID
+}
+
+// finish follows a run to its end.
+func (w *world) finish(id string) (runStatus, []step) {
+	w.t.Helper()
+	var all []step
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var page struct {
+			Steps  []step
+			Status string
+		}
+		w.call("GET", fmt.Sprintf("/v1/runs/%s/steps?after=%d", id, len(all)), "", &page)
+		all = append(all, page.Steps...)
+		if page.Status == "stopped" && len(page.Steps) == 0 {
+			var st runStatus
+			w.call("GET", "/v1/runs/"+id, "", &st)
+			return st, all
+		}
+	}
+	w.t.Fatal("the run never stopped")
+	return runStatus{}, nil
+}
+
+func (w *world) pressed(what string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, p := range w.presses {
+		if p == what {
+			n++
+		}
+	}
+	return n
+}
+
+func runBody(extra string) string {
+	return `{"targets":["` + simA + `"],"package":"a.b","warmupMs":0` + extra + `}`
+}
+
+func TestRunTriesEverythingThenStops(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{
+		"Home":   {"list": "List", "about": "About", "deleteAll": "Home", "sw1": "Home"},
+		"List":   {"row": "Detail", "homeTab": "Home"},
+		"Detail": {"done": "List"},
+		"About":  {"ok": "Home"},
+	})
+	st, steps := w.finish(w.start(runBody("")))
+	if st.Reason != "nothing left to press" || st.States != 4 || st.Controllers != 4 {
+		t.Errorf("status %+v", st)
+	}
+	for _, p := range []string{"Home/list", "Home/about", "List/row", "List/homeTab", "Detail/done", "About/ok"} {
+		if w.pressed(p) == 0 {
+			t.Errorf("%s was never pressed", p)
+		}
+	}
+	if w.pressed("Home/deleteAll")+w.pressed("Home/sw1") != 0 {
+		t.Errorf("pressed a control it must skip: %v", w.presses)
+	}
+	if len(st.Skipped) != 2 {
+		t.Errorf("skipped %+v", st.Skipped)
+	}
+	if steps[0].Action != "launch" || !steps[0].New || steps[0].N != 1 {
+		t.Errorf("first step %+v", steps[0])
+	}
+	if len(steps) != st.Steps {
+		t.Errorf("%d steps listed, %d counted", len(steps), st.Steps)
+	}
+}
+
+func TestTwoSimulatorsShareOneMap(t *testing.T) {
+	app := map[string]screen{"Home": {}}
+	for i := range 30 {
+		app["Home"][fmt.Sprintf("c%d", i)] = "Home"
+	}
+	w := newWorld(t, `{"controllers":[]}`, app)
+	w.slow = time.Millisecond
+	st, steps := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0}`))
+	if len(w.presses) != 30 || st.Reason != "nothing left to press" {
+		t.Errorf("%d presses for 30 controls, stopped by %q", len(w.presses), st.Reason)
+	}
+	by := map[string]int{}
+	for _, s := range steps {
+		by[s.Target]++
+	}
+	if by[simA] < 5 || by[simB] < 5 {
+		t.Errorf("steps per simulator %v", by)
+	}
+}
+
+func TestStepBudget(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "B"}, "B": {"b": "C"}, "C": {"c": "D"}, "D": {"d": "E"}, "E": {"e": "Home"}})
+	st, _ := w.finish(w.start(runBody(`,"steps":3`)))
+	if len(w.presses) != 3 || st.Steps != 4 || st.Reason != "step budget" {
+		t.Errorf("%d presses, %d steps, %q", len(w.presses), st.Steps, st.Reason)
+	}
+}
+
+func TestBlockedControllerIsLeftAlone(t *testing.T) {
+	w := newWorld(t, `{"controllers":["Checkout"]}`, map[string]screen{
+		"Home":         {"shop": "CheckoutView", "about": "About"},
+		"CheckoutView": {"confirm": "Home"},
+		"About":        {"ok": "Home"},
+	})
+	st, _ := w.finish(w.start(runBody("")))
+	if w.pressed("CheckoutView/confirm") != 0 || w.pressed("Home/shop") != 1 || w.pressed("About/ok") != 1 {
+		t.Errorf("presses %v", w.presses)
+	}
+	if len(st.Boundaries) != 1 || st.Boundaries[0].Boundary != "blocked" || st.Boundaries[0].Control.Name != "shop" {
+		t.Errorf("boundaries %+v", st.Boundaries)
+	}
+
+	w = newWorld(t, `{"controllers":["Home"]}`, map[string]screen{"Home": {"a": "Home"}})
+	if st, _ := w.finish(w.start(runBody(""))); len(w.presses) != 0 || !strings.Contains(st.Reason, "app file blocks") {
+		t.Errorf("a blocked first screen: %v, %q", w.presses, st.Reason)
+	}
+}
+
+func TestPromptIsDeclined(t *testing.T) {
+	app := map[string]screen{"Home": {"photos": "?", "about": "About"}, "About": {"ok": "Home"}}
+	w := newWorld(t, `{"controllers":[]}`, app)
+	st, _ := w.finish(w.start(runBody("")))
+	if len(w.tapped) != 2 || w.tapped[0] != "Don’t Allow" || w.pressed("Home/photos") != 2 || w.pressed("About/ok") != 1 {
+		t.Errorf("tapped %v, presses %v", w.tapped, w.presses)
+	}
+	if len(st.Boundaries) != 2 || st.Boundaries[0].Boundary != "prompt" {
+		t.Errorf("boundaries %+v", st.Boundaries)
+	}
+
+	w = newWorld(t, `{"controllers":[]}`, app)
+	w.stubborn = true
+	st, _ = w.finish(w.start(runBody("")))
+	if len(w.specs) != 3 || st.Reason != "nothing left to press" {
+		t.Errorf("a prompt that stays up: %d launches, %q", len(w.specs), st.Reason)
+	}
+}
+
+func TestLatePromptDoesNotCostAControl(t *testing.T) {
+	for seed := range 10 {
+		w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"location": "~", "about": "About", "help": "Help"}, "About": {"ok": "Home"}, "Help": {"ok": "Home"}})
+		w.finish(w.start(runBody(fmt.Sprintf(`,"seed":%d`, seed+1))))
+		for _, p := range []string{"Home/location", "Home/about", "Home/help", "About/ok", "Help/ok"} {
+			if w.pressed(p) == 0 {
+				t.Errorf("seed %d: %s was never pressed: %v", seed+1, p, w.presses)
+			}
+		}
+	}
+}
+
+func TestHiddenAlertIsTriedAgain(t *testing.T) {
+	for hidden, want := range map[int]struct{ asks, cancels int }{2: {3, 1}, 100: {3, 0}} {
+		w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"ask": "Alert"}, "Alert": {"Cancel": "Home"}})
+		w.hidden = hidden
+		st, _ := w.finish(w.start(runBody("")))
+		if asks, cancels := w.pressed("Home/ask"), w.pressed("Alert/Cancel"); asks != want.asks || cancels != want.cancels || st.Reason != "nothing left to press" {
+			t.Errorf("hidden %d times: asked %d, cancelled %d, stopped by %q", hidden, asks, cancels, st.Reason)
+		}
+	}
+}
+
+func TestCrashIsRecordedAndNotRepeated(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"boom": "!", "about": "About"}, "About": {"ok": "Home"}})
+	st, _ := w.finish(w.start(runBody(`,"wipe":true`)))
+	if w.pressed("Home/boom") != 1 || w.pressed("About/ok") != 1 {
+		t.Errorf("presses %v", w.presses)
+	}
+	if len(st.Boundaries) != 1 || st.Boundaries[0].Boundary != "lost" || st.Boundaries[0].Control.Name != "boom" {
+		t.Errorf("boundaries %+v", st.Boundaries)
+	}
+	if len(w.specs) != 2 || w.specs[0]["EXPLORE_WIPE"] != "a.b" || w.specs[1]["EXPLORE_WIPE"] != "" {
+		t.Errorf("only the first launch wipes: %v", w.specs)
+	}
+	if w.specs[0]["EXPLORE_TOKEN"] == w.specs[1]["EXPLORE_TOKEN"] {
+		t.Error("two launches shared a token")
+	}
+}
+
+func TestRunStopsWhenTheSimulatorIsTaken(t *testing.T) {
+	loop := map[string]screen{"Home": {"a": "B"}, "B": {"b": "Home"}}
+	for i := range 200 {
+		loop["Home"][fmt.Sprint("c", i)] = "Home"
+	}
+	for name, answer := range map[string]struct {
+		code int
+		body string
+		want string
+	}{
+		"claimed":   {409, `{"error":"claimed","code":"claimedBy"}`, "claimedBy"},
+		"hands off": {409, `{"error":"no","code":"handsOff"}`, "handsOff"},
+		"touched":   {200, `{"recentHumanInputMs":150}`, "a person touched"},
+		"broken":    {500, `oops`, "500"},
+	} {
+		w := newWorld(t, `{"controllers":[]}`, loop)
+		w.slow = 5 * time.Millisecond
+		id := w.start(runBody(""))
+		time.Sleep(100 * time.Millisecond)
+		w.mu.Lock()
+		w.claim = func() (int, string) { return answer.code, answer.body }
+		w.mu.Unlock()
+		st, _ := w.finish(id)
+		if !strings.Contains(st.Reason, answer.want) {
+			t.Errorf("%s: stopped by %q", name, st.Reason)
+		}
+		w.mu.Lock()
+		n := len(w.presses)
+		w.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		w.mu.Lock()
+		if len(w.presses) > n+1 { // one can already be on its way to the app
+			t.Errorf("%s: %d presses after the run stopped", name, len(w.presses)-n)
+		}
+		w.mu.Unlock()
+
+		var e map[string]string
+		if code := w.call("POST", "/v1/runs", runBody(""), &e); code != http.StatusConflict {
+			t.Errorf("%s: a new run answered %d", name, code)
+		}
+	}
+}
+
+func TestHold(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "B"}, "B": {"b": "Home"}})
+	id := w.start(runBody(`,"holdOnNew":true`))
+	after := 0
+	for after < 2 {
+		var page struct{ Steps []step }
+		w.call("GET", fmt.Sprintf("/v1/runs/%s/steps?after=%d", id, after), "", &page)
+		for _, s := range page.Steps {
+			after = s.N
+			if !s.Held {
+				continue
+			}
+			time.Sleep(20 * time.Millisecond)
+			w.mu.Lock()
+			if len(w.presses) != s.N-1 {
+				t.Errorf("pressed while step %d was held", s.N)
+			}
+			w.mu.Unlock()
+			var out map[string]bool
+			if code := w.call("POST", "/v1/runs/"+id+"/continue", fmt.Sprintf(`{"step":%d}`, s.N), &out); code != 200 || !out["same"] {
+				t.Errorf("continue: %d %v", code, out)
+			}
+		}
+	}
+	if code := w.call("POST", "/v1/runs/"+id+"/continue", `{"step":1}`, nil); code != http.StatusConflict {
+		t.Errorf("releasing twice answered %d", code)
+	}
+
+	w = newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "Home"}})
+	if st, _ := w.finish(w.start(runBody(`,"holdOnNew":true`))); !strings.Contains(st.Reason, "nobody released") || len(w.presses) != 0 {
+		t.Errorf("an abandoned hold: %q, %v", st.Reason, w.presses)
+	}
+}
+
+func TestOnlyARunsOwnLaunchGetsTheLibrary(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "Home"}})
+	if w.spec(simA, "a.b") != nil {
+		t.Error("a launch with no run got the library")
+	}
+	id := w.start(runBody(`,"holdOnNew":true`))
+	for w.call("GET", "/v1/runs/"+id+"/steps", "", nil); len(w.specs) == 0; {
+		time.Sleep(time.Millisecond)
+	}
+	if w.spec(simA, "a.b") != nil || w.spec(simB, "a.b") != nil {
+		t.Error("someone else's launch got the library")
+	}
+	if c, _, status := w.dial("wrong"); c == nil || !strings.Contains(status, "401") {
+		t.Errorf("a wrong token was answered %q", status)
+	}
+	if code := w.call("POST", "/v1/runs", runBody(""), nil); code != http.StatusConflict {
+		t.Errorf("a second run on the simulator answered %d", code)
+	}
+}
+
+func TestUnreadableObservationStopsTheRun(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "Home"}})
+	w.garbage = true
+	if st, _ := w.finish(w.start(runBody(""))); !strings.Contains(st.Reason, "unreadable") {
+		t.Errorf("stopped by %q", st.Reason)
+	}
+}
+
+func TestRequestsAreChecked(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {}})
+	for body, want := range map[string]int{
+		`{"target":"` + simA + `","package":"no.file"}`:       422,
+		`{"target":"00008110-000A","package":"a.b"}`:          400,
+		`{"target":"` + simA + `","package":"a.b","stepz":1}`: 400,
+		`{"package":"a.b"}`: 400,
+		`{"target":"` + simA + `","package":"a.b","steps":90000}`: 400,
+	} {
+		if code := w.call("POST", "/v1/runs", body, nil); code != want {
+			t.Errorf("%s answered %d, want %d", body, code, want)
+		}
+	}
+	resp, err := http.Post(w.srv.URL+"/v1/runs", "application/json", strings.NewReader(runBody("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("no credentials answered %d", resp.StatusCode)
+	}
+}

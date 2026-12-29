@@ -1,0 +1,5 @@
+{
+  "controllers": [],
+  "controls": ["ImportBrowserData"],
+  "appGroups": ["group.org.mozilla.ios.Fennec"]
+}
