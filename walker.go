@@ -44,9 +44,12 @@ type walker struct {
 	relaunches int
 	barren     int
 
+	claimed time.Time // when the claim the run started with was made; set before the loop
+
 	// Guarded by run.mu.
-	token     string // names the current launch; "" when none is wanted
-	expecting bool   // a launch we asked for has not reached /launch-spec yet
+	checked   time.Time // when the claim was last known to be held
+	token     string    // names the current launch; "" when none is wanted
+	expecting bool      // a launch we asked for has not reached /launch-spec yet
 	wiping    bool
 	pressing  bool // a control tried for the first time has not settled yet
 	hold      *hold
@@ -117,15 +120,8 @@ func (w *walker) launch(wipe bool) bool {
 	r.mu.Lock()
 	w.token, w.expecting, w.wiping = randomHex(16), true, wipe
 	r.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Minute)
 	defer cancel()
-	go func() {
-		select {
-		case <-r.done:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	err := r.loupe.launch(ctx, r.who, w.target, r.req.Package, append([]string{r.name}, r.req.With...))
 	if err != nil {
 		r.stop(fmt.Sprintf("launching on %s: %v", w.target, err))
@@ -292,6 +288,10 @@ func (w *walker) handle(o *observation) (*reply, error) {
 	r.addLocked(s)
 	r.mu.Unlock()
 	was := w.last.action
+	cause := ""
+	if w.last.control != nil {
+		cause = controlKey(w.atCtl, w.last.control.Name)
+	}
 	w.at, w.atCtl = key, o.Controller
 
 	if blocked != "" {
@@ -303,9 +303,17 @@ func (w *walker) handle(o *observation) (*reply, error) {
 		if err != nil {
 			return nil, err
 		}
-		same := now.Active && now.stateKey() == key
+		// The app ran on while the step was held, so what is on screen now is
+		// judged from the start unless it is still the same allowed state.
+		covered := now.Active && r.app.blockedController(now) != ""
+		same := now.Active && now.stateKey() == key && !covered
 		h.same <- same
 		if !same {
+			if covered && cause != "" {
+				r.mu.Lock()
+				r.brain.avoid[cause] = true
+				r.mu.Unlock()
+			}
 			w.last = move{action: "change"}
 			return w.handle(now)
 		}
@@ -372,24 +380,32 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		usable = append(usable, c)
 	}
 	r.brain.see(o.Controller, usable)
-	// With nothing left to try, a control another simulator is trying for the
-	// first time may still open something.
-	for len(r.brain.frontier()) == 0 && r.issued < r.req.Steps {
-		busy := false
-		for _, other := range r.walkers {
-			busy = busy || other.pressing
-		}
-		if !busy {
-			r.stopLocked("nothing left to press")
+	for {
+		var changed chan struct{}
+		stale := r.t.Stale - time.Since(w.checked)
+		// With nothing left to try, a control another simulator is trying for the
+		// first time may still open something.
+		if len(r.brain.frontier()) == 0 && r.issued < r.req.Steps {
+			busy := false
+			for _, other := range r.walkers {
+				busy = busy || other.pressing
+			}
+			if !busy {
+				r.stopLocked("nothing left to press")
+			}
+			changed, stale = r.changed, time.Hour
 		}
 		if r.stopped() {
 			r.mu.Unlock()
 			return nil, errStopped
 		}
-		changed := r.changed
+		if changed == nil && stale > 0 {
+			break
+		}
 		r.mu.Unlock()
 		select {
 		case <-changed:
+		case <-time.After(max(stale, 5*time.Millisecond)): // loupe is slow to confirm the claim
 		case <-r.done:
 		}
 		r.mu.Lock()
@@ -449,9 +465,9 @@ func (w *walker) prompt() (*reply, error) {
 		return nil, nil
 	}
 	w.prompted = true
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 	defer cancel()
-	if labels, err := r.loupe.labels(ctx, r.who, w.target); err == nil {
+	if labels, err := r.loupe.promptLabels(ctx, r.who, w.target); err == nil {
 		for _, text := range dismissals {
 			if labels[text] && r.loupe.tapText(ctx, r.who, w.target, text) == nil {
 				break

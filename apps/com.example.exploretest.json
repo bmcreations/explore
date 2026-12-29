@@ -1,4 +1,4 @@
 {
   "controllers": ["CheckoutPage"],
-  "controls": ["Hidden by the app file"]
+  "controls": ["Hidden by the app file", "trapIdentifier"]
 }

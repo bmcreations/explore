@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -22,8 +23,8 @@ type appFile struct {
 	// matches any class name containing it, so Checkout also covers
 	// MyApp.CheckoutViewController and a SwiftUI host of CheckoutView.
 	Controllers []string `json:"controllers"`
-	// Controls are controls never pressed: any whose name or identifier
-	// contains an entry.
+	// Controls are controls never pressed: any with an entry in its class, its
+	// text or an identifier, its own or that of something inside it.
 	Controls []string `json:"controls"`
 	// AppGroups are containers that "wipe" empties along with the app's own.
 	AppGroups []string `json:"appGroups"`
@@ -97,9 +98,12 @@ var dismissText = regexp.MustCompile(`(?i)^(cancel|close|dismiss|no|not now|don[
 
 // skip says why a control must not be pressed, or "" when it may be.
 func (f *appFile) skip(o *observation, c *control, switches bool) string {
+	texts := append([]string{c.Label, c.Spoken, c.ID}, c.IDs...)
 	for _, e := range f.Controls {
-		if strings.Contains(c.Name, e) || strings.Contains(c.ID, e) {
-			return "app file"
+		for _, t := range append(texts, c.Name, c.Class) {
+			if strings.Contains(t, e) {
+				return "app file"
+			}
 		}
 	}
 	if c.Kind == "scroll" {
@@ -108,14 +112,15 @@ func (f *appFile) skip(o *observation, c *control, switches bool) string {
 	if c.Kind == "switch" && !switches {
 		return "switch"
 	}
-	if riskyText.MatchString(c.Label) || riskyText.MatchString(c.ID) || riskyText.MatchString(c.Spoken) {
+	// Text too long to have been read whole is not known to be harmless.
+	if c.Cut || slices.ContainsFunc(texts, riskyText.MatchString) {
 		return "text"
 	}
 	if c.Destructive {
 		return "destructive"
 	}
 	// "Send $5?" with Cancel and Confirm: the button alone doesn't say.
-	if o.IsAlert && riskyText.MatchString(o.Alert) && !dismissText.MatchString(c.Label) {
+	if o.IsAlert && (o.AlertCut || riskyText.MatchString(o.Alert)) && !dismissText.MatchString(c.Label) {
 		return "alert text"
 	}
 	return ""

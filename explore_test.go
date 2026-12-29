@@ -73,6 +73,12 @@ func TestSkip(t *testing.T) {
 	}{
 		{plain, control{Name: "Cell|History#1", Label: "History"}, false, ""},
 		{plain, control{Name: "Cell|x#1", ID: "ImportRow"}, false, "app file"},
+		{plain, control{Name: "cell|x#1", IDs: []string{"row", "ImportRow"}}, false, "app file"},
+		{plain, control{Name: "cell|x#1", Class: "ImportCell"}, false, "app file"},
+		{plain, control{Label: "Files", Spoken: "Files Import a file"}, false, "app file"},
+		{plain, control{Kind: "scroll", ID: "ImportList"}, false, "app file"},
+		{plain, control{Label: "Go on", IDs: []string{"deleteIcon"}}, false, "text"},
+		{plain, control{Label: "Terms", Spoken: "Terms", Cut: true}, false, "text"},
 		{plain, control{Label: "Delete account"}, false, "text"},
 		{plain, control{Label: "Log Out"}, false, "text"},
 		{plain, control{ID: "confirmSendButton"}, false, "text"},
@@ -87,6 +93,7 @@ func TestSkip(t *testing.T) {
 		{plain, control{Kind: "scroll", ID: "paymentsList"}, false, ""},
 		{alert, control{Label: "Confirm"}, false, "alert text"},
 		{alert, control{Label: "Cancel"}, false, ""},
+		{&observation{IsAlert: true, Alert: "Terms", AlertCut: true}, control{Label: "Agree"}, false, "alert text"},
 	} {
 		if got := f.skip(c.o, &c.c, c.switches); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.c, got, c.want)

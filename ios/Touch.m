@@ -46,6 +46,11 @@ BOOL touchReady(NSMutableArray<NSString *> *missing) {
                            @"_setLocationInWindow:resetPrevious:" ])
         if (![UITouch instancesRespondToSelector:NSSelectorFromString(s)]) [missing addObject:[@"UITouch " stringByAppendingString:s]];
     if (![UIApplication instancesRespondToSelector:@selector(_touchesEvent)]) [missing addObject:@"UIApplication _touchesEvent"];
+    else {
+        UIEvent *e = [UIApplication.sharedApplication _touchesEvent];
+        for (NSString *s in @[ @"_clearTouches", @"_addTouch:forDelayedDelivery:", @"_setHIDEvent:" ])
+            if (![e respondsToSelector:NSSelectorFromString(s)]) [missing addObject:[@"UIEvent " stringByAppendingString:s]];
+    }
     return !missing.count;
 }
 
@@ -96,7 +101,7 @@ void press(Act *a, void (^done)(void)) {
     } else if (a.element) {
         // SwiftUI runs the element's action; one that has none gets a touch.
         if (![a.element accessibilityActivate]) tap(a.window, a.point);
-    } else if ([a.kind isEqualToString:@"switch"]) {
+    } else if ([a.view isKindOfClass:UISwitch.class]) {
         UISwitch *s = (UISwitch *)a.view;
         [s setOn:!s.on animated:NO];
         [s sendActionsForControlEvents:UIControlEventValueChanged];

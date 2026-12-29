@@ -40,14 +40,18 @@ func TestLive(t *testing.T) {
 	}
 	app := filepath.Join(t.TempDir(), "ExploreTest.app")
 	run("testapp/build.sh", app)
+	run("ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", app, app+".zip")
+	zip, err := os.ReadFile(app + ".zip")
+	if err != nil {
+		t.Fatal(err)
+	}
 	lc, err := newLoupe("https://localhost:18456", loupeToken())
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := func(method, path string, body any, out any) {
+	send := func(method, path string, b []byte, out any) {
 		t.Helper()
-		b, _ := json.Marshal(body)
-		req, _ := http.NewRequest(method, lc.base+"/api/ext/explore"+path, bytes.NewReader(b))
+		req, _ := http.NewRequest(method, lc.base+path, bytes.NewReader(b))
 		req.Header.Set("Authorization", "Bearer "+loupeToken())
 		req.Header.Set("X-Loupe-Agent", agent)
 		req.Header.Set("X-Loupe-Session", os.Getenv("EXPLORE_LIVE_SESSION"))
@@ -61,13 +65,21 @@ func TestLive(t *testing.T) {
 			t.Fatalf("%s %s: %s %s", method, path, resp.Status, raw)
 		}
 	}
+	call := func(method, path string, body any, out any) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		send(method, "/api/ext/explore"+path, b, out)
+	}
 	// What can go wrong depends on the order of the presses, so walk several.
 	for i := range 8 {
 		fast, seed := i%2 == 1, i+1
+		// Loupe can't uninstall from a simulator, and iOS asks for each
+		// permission once per install.
 		exec.Command("xcrun", "simctl", "uninstall", udid, "com.example.exploretest").Run()
-		run("xcrun", "simctl", "install", udid, app)
+		var installed map[string]any
+		send("POST", "/api/install?target="+target, zip, &installed)
 		var st runStatus
-		call("POST", "/v1/runs", map[string]any{"target": target, "package": "com.example.exploretest", "fast": fast, "seed": seed, "warmupMs": 500, "steps": 150}, &st)
+		call("POST", "/v1/runs", map[string]any{"target": target, "package": "com.example.exploretest", "fast": fast, "seed": seed, "warmupMs": 500, "steps": 200}, &st)
 		for deadline := time.Now().Add(3 * time.Minute); st.Status != "stopped"; time.Sleep(300 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("still going: %+v", st)
@@ -89,7 +101,7 @@ func TestLive(t *testing.T) {
 				t.Errorf("it must never do this: %s", p)
 			}
 		}
-		for _, want := range []string{"About", "Shop", "Overlay", "Version", "Website", "url declined", "notifications declined", "auth declined", "Location", "Ask", "cancelled", "Sure", "never mind", "Later", "Crash"} {
+		for _, want := range []string{"About", "Traps", "Plain card", "Shop", "Overlay", "Version", "Website", "url declined", "notifications declined", "auth declined", "Location", "Ask", "cancelled", "Sure", "never mind", "Later", "Crash"} {
 			if !slices.Contains(pressed, want) {
 				t.Errorf("never happened: %s", want)
 			}

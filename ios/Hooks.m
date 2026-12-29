@@ -123,8 +123,6 @@ static void noKeyboard(void) {
 // Web views stay blank and never start a content process. WebKit is left
 // believing the process is still starting.
 static void noWeb(void) {
-    static NSMutableArray *kept;
-    kept = [NSMutableArray array];
     for (NSString *cn in @[ @"BEWebContentProcess", @"BERenderingProcess" ]) {
         Class c = NSClassFromString(cn);
         unsigned n = 0;
@@ -133,9 +131,9 @@ static void noWeb(void) {
             const char *name = sel_getName(method_getName(ms[i]));
             if (!strstr(name, "ompletion:")) continue;
             if (strstr(name, "undleID:"))
-                method_setImplementation(ms[i], imp_implementationWithBlock(^(id me, id bundle, id interrupted, id done) { if (done) [kept addObject:[done copy]]; }));
+                method_setImplementation(ms[i], imp_implementationWithBlock(^(id me, id bundle, id interrupted, id done) {}));
             else
-                method_setImplementation(ms[i], imp_implementationWithBlock(^(id me, id interrupted, id done) { if (done) [kept addObject:[done copy]]; }));
+                method_setImplementation(ms[i], imp_implementationWithBlock(^(id me, id interrupted, id done) {}));
         }
         free(ms);
     }

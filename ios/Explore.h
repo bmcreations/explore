@@ -6,7 +6,9 @@
 // A control a finger could press right now.
 @interface Act : NSObject
 @property(copy) NSString *name, *kind, *cls, *ident, *label, *spoken;
-@property BOOL destructive; // an alert button iOS draws in red
+@property(copy) NSArray<NSString *> *ids; // every accessibility identifier in it
+@property BOOL destructive;            // an alert button iOS draws in red
+@property BOOL cut;                    // spoken doesn't hold all of its text
 @property(weak) UIView *view;          // nil for an accessibility element
 @property(strong) id element;          // the accessibility element, or nil
 @property(weak) UIView *host;          // the view that vends the element
@@ -17,7 +19,7 @@
 
 @interface Snap : NSObject
 @property uint64_t sig;                // hash of everything visible
-@property BOOL moving, remote, sheet;
+@property BOOL moving, remote, sheet, alertCut;
 @property(copy) NSString *controller, *alert;
 @property(weak) UIViewController *top;
 @property(strong) NSArray<NSString *> *visible;
@@ -30,7 +32,7 @@ void onMain(void (^b)(void));
 // Tree.m. Without controls, a tree that is still moving is not read.
 Snap *snapshot(BOOL controls);
 NSArray<UIWindow *> *appWindows(void);
-BOOL stillThere(Act *a);
+Act *stillThere(Snap *shown, Act *a);
 void watchKeyboard(void);
 
 // Touch.m

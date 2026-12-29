@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -105,20 +106,41 @@ func (c *loupeClient) call(ctx context.Context, who caller, method, path string,
 	return json.Unmarshal(b, out)
 }
 
-// claim takes or renews the caller's claim. humanAgo is how long since a
-// person last touched the device, or -1 when loupe doesn't say. Only a claim
-// that waits is refused on a device marked hands off, hence the 1 ms.
-func (c *loupeClient) claim(ctx context.Context, who caller, target string) (humanAgo time.Duration, err error) {
-	var out struct {
-		RecentHumanInputMs *int64 `json:"recentHumanInputMs"`
+// claim is one simulator's claim. Since tells it from a later one by the same
+// caller.
+type claim struct {
+	Target  string    `json:"target"`
+	Agent   string    `json:"agent"`
+	Session string    `json:"session"`
+	Since   time.Time `json:"since"`
+	// RecentHumanInputMs is how long ago a person last touched the device,
+	// when loupe knows. Only claim's answer has it.
+	RecentHumanInputMs *int64 `json:"recentHumanInputMs"`
+}
+
+// claim takes or renews the caller's claim. Only a claim that waits is refused
+// on a device marked hands off, hence the 1 ms.
+func (c *loupeClient) claim(ctx context.Context, who caller, target string) (got claim, err error) {
+	err = c.call(ctx, who, "POST", "/api/claims", url.Values{"target": {target}, "wait": {"1ms"}}, nil, &got)
+	return got, err
+}
+
+// holder returns the target's claim, or nil. Asking renews nothing.
+func (c *loupeClient) holder(ctx context.Context, who caller, target string) (*claim, error) {
+	var all []claim
+	if err := c.call(ctx, who, "GET", "/api/claims", nil, nil, &all); err != nil {
+		return nil, err
 	}
-	if err := c.call(ctx, who, "POST", "/api/claims", url.Values{"target": {target}, "wait": {"1ms"}}, nil, &out); err != nil {
-		return -1, err
+	for i := range all {
+		if all[i].Target == target {
+			return &all[i], nil
+		}
 	}
-	if out.RecentHumanInputMs == nil {
-		return -1, nil
-	}
-	return time.Duration(*out.RecentHumanInputMs) * time.Millisecond, nil
+	return nil, nil
+}
+
+func (c *loupeClient) release(ctx context.Context, who caller, target string) error {
+	return c.call(ctx, who, "DELETE", "/api/claims", url.Values{"target": {target}}, nil, nil)
 }
 
 func (c *loupeClient) launch(ctx context.Context, who caller, target, pkg string, with []string) error {
@@ -132,9 +154,11 @@ type uiNode struct {
 	Children []uiNode `json:"children"`
 }
 
-// labels returns every text and description on the screen, iOS's own prompts
-// included.
-func (c *loupeClient) labels(ctx context.Context, who caller, target string) (map[string]bool, error) {
+// promptLabels returns every text and description on the screen when what is in
+// front is iOS itself, and nothing when it is an app: an app's own OK or Cancel
+// is not a prompt to decline. Loupe names the app in front in the first node
+// and leaves it blank for iOS.
+func (c *loupeClient) promptLabels(ctx context.Context, who caller, target string) (map[string]bool, error) {
 	var doc struct {
 		Nodes []uiNode `json:"nodes"`
 	}
@@ -142,6 +166,9 @@ func (c *loupeClient) labels(ctx context.Context, who caller, target string) (ma
 		return nil, err
 	}
 	seen := map[string]bool{}
+	if len(doc.Nodes) == 0 || strings.TrimSpace(doc.Nodes[0].Text) != "" {
+		return seen, nil
+	}
 	var walk func(uiNode)
 	walk = func(n uiNode) {
 		seen[n.Text], seen[n.Desc] = true, true

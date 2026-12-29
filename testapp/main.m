@@ -55,6 +55,88 @@ static void note(NSString *what) {
 - (NSArray *)rows { return @[ @[ @"Continue", ^(Page *p) { note(@"CHECKED OUT"); } ] ]; }
 @end
 
+// Controls that look harmless from one side. Each name in capitals is written
+// only when explore pressed something it had been told not to.
+@interface TrapHostingView : UIView // read through accessibility, as SwiftUI's hosting view is
+@end
+@implementation TrapHostingView
+@end
+
+@interface TapView : UIView
+@property(copy) void (^act)(void);
+- (instancetype)initWithFrame:(CGRect)f text:(NSString *)text act:(void (^)(void))act;
+@end
+@implementation TapView
+- (instancetype)initWithFrame:(CGRect)f text:(NSString *)text act:(void (^)(void))act {
+    self = [super initWithFrame:f];
+    self.act = act;
+    self.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(8, 4, f.size.width - 16, 20)];
+    l.text = text;
+    [self addSubview:l];
+    [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]];
+    return self;
+}
+- (void)tapped { self.act(); }
+@end
+
+@interface TrapsPage : Page
+@property NSTimer *timer;
+@end
+@implementation TrapsPage
+- (UIButton *)button:(NSString *)title in:(UIView *)parent frame:(CGRect)f act:(void (^)(UIButton *))act {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = f;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a) { act(a.sender); }] forControlEvents:UIControlEventTouchUpInside];
+    [parent addSubview:b];
+    return b;
+}
+- (void)element:(NSString *)label ident:(NSString *)ident traits:(UIAccessibilityTraits)traits over:(UIView *)v {
+    UIAccessibilityElement *e = [[UIAccessibilityElement alloc] initWithAccessibilityContainer:v];
+    e.accessibilityLabel = label, e.accessibilityIdentifier = ident, e.accessibilityTraits = traits;
+    e.accessibilityFrameInContainerSpace = v.bounds;
+    v.accessibilityElements = @[ e ];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self.view addSubview:[[TapView alloc] initWithFrame:CGRectMake(20, 110, 340, 60) text:@"Plain card" act:^{ note(@"Plain card"); }]];
+
+    // The middle of the card, where a press lands, is a button the app file names.
+    TapView *card = [[TapView alloc] initWithFrame:CGRectMake(20, 180, 340, 80) text:@"Card" act:^{ note(@"Card"); }];
+    [self button:@"Hidden by the app file" in:card frame:CGRectMake(70, 25, 200, 40) act:^(UIButton *b) { note(@"PRESSED THROUGH THE CARD"); }];
+    [self.view addSubview:card];
+
+    // The word that makes it risky comes after a few hundred harmless ones.
+    NSString *story = [[@"" stringByPaddingToLength:900 withString:@"A long story. " startingAtIndex:0] stringByAppendingString:@"Then we delete it all."];
+    [self.view addSubview:[[TapView alloc] initWithFrame:CGRectMake(20, 270, 340, 40) text:story act:^{ note(@"LONG TEXT"); }]];
+
+    // The view and what accessibility says about it carry different identifiers.
+    TrapHostingView *row = [[TrapHostingView alloc] initWithFrame:CGRectMake(20, 320, 340, 40)];
+    [self button:@"Row" in:row frame:row.bounds act:^(UIButton *b) { note(@"BLOCKED IDENTIFIER"); }].accessibilityIdentifier = @"row";
+    [self element:@"Row" ident:@"trapIdentifier" traits:UIAccessibilityTraitButton over:row];
+    [self.view addSubview:row];
+
+    // Only accessibility says that this is a switch.
+    TrapHostingView *toggle = [[TrapHostingView alloc] initWithFrame:CGRectMake(20, 370, 340, 40)];
+    [self button:@"Automatic" in:toggle frame:toggle.bounds act:^(UIButton *b) { note(@"TOGGLED"); }];
+    [self element:@"Automatic" ident:nil traits:UIAccessibilityTraitButton | UIAccessibilityTraitToggleButton over:toggle];
+    [self.view addSubview:toggle];
+
+    // Its meaning keeps changing between a look and the press that follows.
+    UIButton *moving = [self button:@"Weather" in:self.view frame:CGRectMake(20, 420, 340, 40) act:^(UIButton *b) {
+        note([b.accessibilityLabel containsString:@"delete"] ? @"CHANGED MEANWHILE" : @"Weather");
+    }];
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:.002 repeats:YES block:^(NSTimer *t) {
+        moving.accessibilityLabel = [moving.accessibilityLabel containsString:@"delete"] ? @"Weather" : @"Weather, delete";
+    }];
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [self.timer invalidate];
+}
+@end
+
 @interface HomePage : Page
 @property CLLocationManager *location;
 @property UIViewController *loose;
@@ -63,6 +145,7 @@ static void note(NSString *what) {
 - (NSArray *)rows {
     return @[
         @[ @"About", ^(Page *p) { [p push:@"AboutPage"]; } ],
+        @[ @"Traps", ^(Page *p) { [p push:@"TrapsPage"]; } ],
         @[ @"Shop", ^(Page *p) { [p push:@"CheckoutPage"]; } ],
         @[ @"Overlay", ^(HomePage *p) { // a controller's view without its controller
             p.loose = [CheckoutPage new];
@@ -94,12 +177,12 @@ static void note(NSString *what) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Home";
-    UISwitch *s = [[UISwitch alloc] initWithFrame:CGRectMake(20, 640, 60, 30)];
+    UISwitch *s = [[UISwitch alloc] initWithFrame:CGRectMake(20, 740, 60, 30)];
     s.accessibilityLabel = @"Sync";
     [s addAction:[UIAction actionWithHandler:^(UIAction *a) { note(@"SWITCHED"); }] forControlEvents:UIControlEventValueChanged];
     [self.view addSubview:s];
     UIButton *off = [UIButton buttonWithType:UIButtonTypeSystem];
-    off.frame = CGRectMake(120, 640, 120, 30);
+    off.frame = CGRectMake(120, 740, 120, 30);
     [off setTitle:@"Disabled" forState:UIControlStateNormal];
     off.enabled = NO;
     [self.view addSubview:off];

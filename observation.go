@@ -16,7 +16,11 @@ type control struct {
 	Label string `json:"label,omitempty"`
 	// Spoken is every text inside it plus what VoiceOver reads. It is only
 	// used to decide what not to press.
-	Spoken      string     `json:"spoken,omitempty"`
+	Spoken string `json:"spoken,omitempty"`
+	// IDs is every accessibility identifier inside it, for the same purpose.
+	IDs []string `json:"ids,omitempty"`
+	// Cut is set when it holds more text than Spoken does.
+	Cut         bool       `json:"cut,omitempty"`
 	Destructive bool       `json:"destructive,omitempty"` // an alert button iOS draws in red
 	Frame       [4]float64 `json:"frame"`                 // x, y, width, height in window points
 }
@@ -32,6 +36,7 @@ type observation struct {
 	Visible    []string `json:"visible"`         // every view controller on screen
 	Alert      string   `json:"alert,omitempty"` // an alert's title and message
 	IsAlert    bool     `json:"isAlert,omitempty"`
+	AlertCut   bool     `json:"alertCut,omitempty"` // Alert isn't all of it
 	Sheet      bool     `json:"sheet,omitempty"`
 	Remote     bool     `json:"remote,omitempty"` // shows another process's view
 	Sig        string   `json:"sig"`              // everything visible, flags included

@@ -5,8 +5,9 @@ on simulators by itself. It presses controls nobody has pressed yet, reports
 every step and the screen it led to, and stops at a step or time budget, a
 crash that keeps coming back, or the moment someone else takes the simulator.
 
-One run can use up to eight simulators. They share one map of the app, so a row
-pressed on one is not pressed again on another.
+One run can use up to eight simulators. They share one map of the app, so each
+control is tried first on only one of them. After that, any of them may press it
+again to get somewhere new.
 
 Simulators only. There is no iPhone or Android support.
 
@@ -54,8 +55,9 @@ press. Write `~/Library/Caches/loupe/explore/apps/<bundle id>.json`:
   app's first screen, relaunching if that isn't enough, and does not press the
   control that led there again. Write `[]` if there are
   none.
-- `controls`: controls never pressed, matched against class, label and
-  accessibility identifier.
+- `controls`: controls never pressed. An entry matches any class name, text or
+  accessibility identifier containing it, on the control or on anything inside
+  it.
 - `appGroups`: containers that `wipe` empties along with the app's own.
 
 Files shipped in [`apps/`](apps) are merged with yours, so your file can add to
@@ -63,7 +65,8 @@ one and can't loosen it.
 
 **Use a build and an account you can afford to lose.** Explore also refuses
 controls whose text looks risky (pay, send, delete, sign out and similar),
-buttons iOS draws in red, and switches unless you ask for them. That word list
+controls with too much text to read whole, buttons iOS draws in red, and switches
+unless you ask for them. That word list
 is English only and can't know that a button saying "Confirm" costs money. Your
 file is the real guard. Explore can't tell a debug build from any other.
 
@@ -85,16 +88,20 @@ each new state to take a screenshot. Each run is also written to
 ## Who has the simulator
 
 A press inside the app never passes loupe's own check on who may drive a
-device, so explore makes that check itself. It renews your claim every second
-and stops when the claim is gone, the device is marked hands off, loupe doesn't
-answer, or a person touched it in the last two seconds. One press already on
-its way can still land after a run stops.
+device, so explore makes that check itself, four times a second. A run stops when
+the claim is released or changes hands, the device is marked hands off, loupe
+reports an error, or a person touched it in the last two seconds. It never takes
+a released claim back.
+
+A press can still land in the quarter second between two checks. When loupe is
+slow to answer, no press goes out once the last good check is a second old.
 
 ## What it changes in the app
 
 In every run, opening a URL, Face ID and passcode checks and asking for
 notifications are answered "no" inside the app, and changing the app icon does
-nothing. Other iOS prompts are declined through loupe.
+nothing. Other iOS prompts are declined through loupe, and only while iOS itself
+is in front, so a button in your app that reads like a prompt's is left alone.
 
 `"fast": true` changes more. Animations finish at once, the keyboard never
 appears, web pages stay blank and system logging is off. It covers more screens

@@ -42,11 +42,11 @@ Errors are `{"error": "..."}`.
 - `states` counts distinct pairs of view controller and reachable controls. Text,
   list contents and switch positions don't make a new one.
 - `looks` counts distinct screens with text and switch positions included, so it
-  is always the larger number.
+  is the larger number.
 - `elapsedMs` runs from the moment every simulator is ready to the last step, so
   it leaves out the launch and the warm-up.
-- `skipped` lists each control that was not pressed and why: `app file`, `text`,
-  `destructive`, `alert text` or `switch`.
+- `skipped` lists each control that was not pressed and why: `app file`, `text`
+  (risky, or too long to read whole), `destructive`, `alert text` or `switch`.
 - `boundaries` repeats the steps that met one.
 
 ## Steps

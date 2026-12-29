@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,14 +145,21 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	for len(s.runs) >= keepRuns && s.runs[0].stopped() {
-		s.runs = s.runs[1:]
+	for len(s.runs) >= keepRuns {
+		i := slices.IndexFunc(s.runs, (*run).stopped)
+		if i < 0 {
+			break
+		}
+		s.runs = slices.Delete(s.runs, i, i+1)
 	}
 	s.runs = append(s.runs, x)
 	s.mu.Unlock()
 
-	for _, t := range req.Targets {
-		if why := x.checkClaim(r.Context(), t); why != "" {
+	for _, wk := range x.walkers {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		why := wk.takeClaim(ctx)
+		cancel()
+		if why != "" {
 			x.stop(why)
 			fail(w, http.StatusConflict, why)
 			return

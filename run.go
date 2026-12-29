@@ -14,7 +14,8 @@ import (
 
 // Timings a test shortens.
 type timings struct {
-	Claim      time.Duration // how often the caller's claim is renewed
+	Claim      time.Duration // how often the caller's claim is checked and renewed
+	Stale      time.Duration // nothing is pressed when the last check is older
 	HumanQuiet time.Duration // a person's touch within this stops the run
 	Hold       time.Duration // a held step nobody releases ends the run
 	Silent     time.Duration // an app that says nothing for this long is lost
@@ -22,7 +23,7 @@ type timings struct {
 	Dismiss    time.Duration // how long an iOS prompt gets to go away
 }
 
-var defaultTimings = timings{Claim: time.Second, HumanQuiet: 2 * time.Second, Hold: 10 * time.Second,
+var defaultTimings = timings{Claim: 250 * time.Millisecond, Stale: time.Second, HumanQuiet: 2 * time.Second, Hold: 10 * time.Second,
 	Silent: 15 * time.Second, Connect: 60 * time.Second, Dismiss: 3 * time.Second}
 
 const (
@@ -98,8 +99,10 @@ type run struct {
 	name  string // explore's own name in "with"
 	t     timings
 	log   io.WriteCloser
-	done  chan struct{}
-	begin chan struct{} // closed when every simulator is ready
+	ctx   context.Context // ends with the run
+	end   context.CancelFunc
+	done  <-chan struct{} // ctx's
+	begin chan struct{}   // closed when every simulator is ready
 
 	mu       sync.Mutex
 	changed  chan struct{} // closed and replaced whenever steps or status change
@@ -116,8 +119,9 @@ type run struct {
 }
 
 func newRun(id string, req runRequest, who caller, app *appFile, loupe *loupeClient, name string, t timings, log io.WriteCloser) *run {
+	ctx, end := context.WithCancel(context.Background())
 	r := &run{id: id, req: req, who: who, app: app, loupe: loupe, name: name, t: t, log: log,
-		done: make(chan struct{}), begin: make(chan struct{}), changed: make(chan struct{}),
+		ctx: ctx, end: end, done: ctx.Done(), begin: make(chan struct{}), changed: make(chan struct{}),
 		brain: newBrain(), skips: map[skipped]bool{}}
 	for i, target := range req.Targets {
 		r.walkers = append(r.walkers, &walker{run: r, target: target, conns: make(chan *agentConn, 1), policy: newPolicy(req.Seed, i)})
@@ -163,20 +167,50 @@ func (q *runRequest) normalize() error {
 	return nil
 }
 
-// checkClaim renews the caller's claim and says why the run can't have the
-// simulator, or "". A press inside the app never passes loupe's claim check,
-// so this is the only thing that stops one on a simulator someone else took.
-func (r *run) checkClaim(ctx context.Context, target string) string {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	ago, err := r.loupe.claim(ctx, r.who, target)
+// takeClaim takes or renews the caller's claim on the walker's simulator and
+// says why the run can't have it, or "". A press inside the app never passes
+// loupe's claim check, so this and keepClaim are the only things that stop one
+// on a simulator someone else took.
+func (w *walker) takeClaim(ctx context.Context) string {
+	r, now := w.run, time.Now()
+	got, err := r.loupe.claim(ctx, r.who, w.target)
 	if err != nil {
-		return fmt.Sprintf("lost %s: %v", target, err)
+		return fmt.Sprintf("lost %s: %v", w.target, err)
 	}
-	if ago >= 0 && ago < r.t.HumanQuiet {
-		return fmt.Sprintf("a person touched %s", target)
+	if ms := got.RecentHumanInputMs; ms != nil && time.Duration(*ms)*time.Millisecond < r.t.HumanQuiet {
+		return "a person touched " + w.target
 	}
+	if w.claimed.IsZero() {
+		w.claimed = got.Since
+	}
+	if !w.claimed.Equal(got.Since) {
+		if !got.Since.Before(now) { // this call made a claim nobody asked for
+			r.loupe.release(context.WithoutCancel(ctx), r.who, w.target)
+		}
+		return "the claim on " + w.target + " was released"
+	}
+	r.mu.Lock()
+	w.checked = now
+	r.mu.Unlock()
 	return ""
+}
+
+// keepClaim renews the claim the run started with, and only that one: once the
+// caller lets go, renewing would take the simulator again.
+func (w *walker) keepClaim() string {
+	r := w.run
+	ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
+	defer cancel()
+	held, err := r.loupe.holder(ctx, r.who, w.target)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("lost %s: %v", w.target, err)
+	case held != nil && (caller{held.Agent, held.Session}) != r.who:
+		return "someone else claimed " + w.target
+	case held == nil || !held.Since.Equal(w.claimed):
+		return "the claim on " + w.target + " was released"
+	}
+	return w.takeClaim(ctx)
 }
 
 func (r *run) start() {
@@ -188,7 +222,7 @@ func (r *run) start() {
 					return
 				case <-time.After(r.t.Claim):
 				}
-				if why := r.checkClaim(context.Background(), w.target); why != "" {
+				if why := w.keepClaim(); why != "" {
 					r.stop(why)
 				}
 			}
@@ -229,7 +263,7 @@ func (r *run) stopLocked(reason string) {
 		return
 	}
 	r.reason = reason
-	close(r.done)
+	r.end()
 	r.log.Close()
 	r.notifyLocked()
 }

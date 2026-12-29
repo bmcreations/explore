@@ -46,10 +46,10 @@ static void report(Snap *s, BOOL active, BOOL timeout) {
     gShown = s;
     NSMutableArray *controls = [NSMutableArray array];
     for (Act *a in s.acts)
-        [controls addObject:@{ @"name" : a.name, @"kind" : a.kind, @"class" : a.cls, @"id" : a.ident ?: @"", @"label" : a.label ?: @"", @"spoken" : a.spoken ?: @"", @"destructive" : @(a.destructive),
+        [controls addObject:@{ @"name" : a.name, @"kind" : a.kind, @"class" : a.cls, @"id" : a.ident ?: @"", @"label" : a.label ?: @"", @"spoken" : a.spoken ?: @"", @"ids" : a.ids ?: @[], @"destructive" : @(a.destructive), @"cut" : @(a.cut),
                                @"frame" : @[ @(finite_(a.frame.origin.x)), @(finite_(a.frame.origin.y)), @(finite_(a.frame.size.width)), @(finite_(a.frame.size.height)) ] }];
     wireSend(@{ @"problems" : gProblems, @"active" : @(active), @"controller" : s.controller ?: @"", @"visible" : s.visible ?: @[],
-                @"alert" : s.alert ?: @"", @"isAlert" : s.alert ? @YES : @NO, @"sheet" : @(s.sheet), @"remote" : @(s.remote),
+                @"alert" : s.alert ?: @"", @"isAlert" : s.alert ? @YES : @NO, @"alertCut" : @(s.alertCut), @"sheet" : @(s.sheet), @"remote" : @(s.remote),
                 @"sig" : [NSString stringWithFormat:@"%llx", s.sig], @"result" : gResult, @"timeout" : @(timeout),
                 @"settleMs" : @(finite_(nowMs() - gActed)), @"controls" : controls });
     gResult = @"ok";
@@ -92,8 +92,9 @@ static void act(NSDictionary *m) {
     if ([op isEqualToString:@"press"]) {
         NSUInteger i = [m[@"index"] unsignedIntegerValue];
         Act *a = i < gShown.acts.count ? gShown.acts[i] : nil;
-        if (a && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
-            gShown.top && snapshot(NO).top == gShown.top && stillThere(a)) {
+        if (a && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) a = stillThere(gShown, a);
+        else a = nil;
+        if (a) {
             press(a, ^{ startWaiting(); });
             return;
         }

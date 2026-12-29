@@ -45,27 +45,48 @@ type world struct {
 	late     bool
 	hidden   int // how many times the "Alert" screen comes up without its buttons
 	claim    func() (int, string)
+	held     string        // what GET /api/claims lists
+	slowly   time.Duration // how long GET /api/claims takes
+	claims   int           // POST /api/claims calls
+	released int           // DELETE /api/claims calls
+	front    string        // the app in front when a prompt is up; blank is iOS
+	drift    string        // the screen the app moves to by itself while a step is held
 	specs    []map[string]string
 }
 
 func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
-	w := &world{t: t, app: app, root: "Home", prompt: map[string]bool{}, claim: func() (int, string) { return 200, `{}` }}
+	w := &world{t: t, app: app, root: "Home", prompt: map[string]bool{}, front: " ",
+		claim: func() (int, string) { return 200, `{"since":"2026-01-02T15:04:05Z"}` },
+		held:  claimsOf("s1", "2026-01-02T15:04:05Z")}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/claims", func(rw http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Loupe-Session") != "s1" || r.Header.Get("Authorization") != "Bearer tok" {
 			t.Errorf("claim sent as %q", r.Header.Get("X-Loupe-Session"))
 		}
 		w.mu.Lock()
+		w.claims++
 		code, body := w.claim()
 		w.mu.Unlock()
 		if strings.Contains(body, `"handsOff"`) && r.URL.Query().Get("wait") == "" {
-			code, body = 200, `{}` // as loupe does: only a claim that waits is refused
+			code, body = 200, `{"since":"2026-01-02T15:04:05Z"}` // as loupe does: only a claim that waits is refused
 		}
 		rw.WriteHeader(code)
 		io.WriteString(rw, body)
 	})
+	mux.HandleFunc("GET /api/claims", func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		body, wait := w.held, w.slowly
+		w.mu.Unlock()
+		time.Sleep(wait)
+		io.WriteString(rw, body)
+	})
+	mux.HandleFunc("DELETE /api/claims", func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		w.released++
+		w.mu.Unlock()
+	})
 	mux.HandleFunc("GET /api/ui", func(rw http.ResponseWriter, r *http.Request) {
-		io.WriteString(rw, `{"nodes":[{"class":"Application","children":[{"text":"Allow Once"},{"text":"Don’t Allow"}]}]}`)
+		fmt.Fprintf(rw, `{"nodes":[{"class":"Application","text":%q,"children":[{"text":"Allow Once"},{"text":"Don’t Allow"}]}]}`, w.front)
 	})
 	mux.HandleFunc("POST /api/input", func(rw http.ResponseWriter, r *http.Request) {
 		target := r.URL.Query().Get("target")
@@ -103,7 +124,7 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 	}
 	s := newServer(serverConfig{Name: "explore", Token: "tok", Secret: "sec", DataDir: dir, Loupe: lc,
 		Apps: appFiles{dirs: []string{filepath.Join(dir, "apps")}}, Build: func() (string, error) { return "/lib.dylib", nil },
-		Timings: &timings{Claim: 20 * time.Millisecond, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
+		Timings: &timings{Claim: 20 * time.Millisecond, Stale: 500 * time.Millisecond, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
 			Silent: time.Second, Connect: 2 * time.Second, Dismiss: 50 * time.Millisecond}})
 	w.srv = httptest.NewServer(s.handler())
 	t.Cleanup(func() {
@@ -116,6 +137,14 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 		w.loupe.Close()
 	})
 	return w
+}
+
+func claimsOf(session, since string) string {
+	var all []string
+	for _, t := range []string{simA, simB} {
+		all = append(all, fmt.Sprintf(`{"target":%q,"agent":"claude","session":%q,"since":%q}`, t, session, since))
+	}
+	return "[" + strings.Join(all, ",") + "]"
 }
 
 func (w *world) spec(target, pkg string) map[string]string {
@@ -194,6 +223,12 @@ func (w *world) runApp(target, token string) {
 		switch m.Op {
 		case "stop":
 			return
+		case "observe":
+			w.mu.Lock()
+			if w.drift != "" && at != w.root {
+				at, w.drift = w.drift, ""
+			}
+			w.mu.Unlock()
 		case "reset":
 			at, stack = w.root, nil
 		case "press":
@@ -432,22 +467,26 @@ func TestRunStopsWhenTheSimulatorIsTaken(t *testing.T) {
 	for i := range 200 {
 		loop["Home"][fmt.Sprint("c", i)] = "Home"
 	}
+	const since = "2026-01-02T15:04:05Z"
+	mine := claimsOf("s1", since)
 	for name, answer := range map[string]struct {
+		held string
 		code int
 		body string
 		want string
 	}{
-		"claimed":   {409, `{"error":"claimed","code":"claimedBy"}`, "claimedBy"},
-		"hands off": {409, `{"error":"no","code":"handsOff"}`, "handsOff"},
-		"touched":   {200, `{"recentHumanInputMs":150}`, "a person touched"},
-		"broken":    {500, `oops`, "500"},
+		"claimed":      {claimsOf("s2", since), 409, `{"error":"claimed","code":"claimedBy"}`, "someone else claimed"},
+		"just claimed": {mine, 409, `{"error":"claimed","code":"claimedBy"}`, "claimedBy"},
+		"hands off":    {mine, 409, `{"error":"no","code":"handsOff"}`, "handsOff"},
+		"touched":      {mine, 200, `{"since":"` + since + `","recentHumanInputMs":150}`, "a person touched"},
+		"broken":       {mine, 500, `oops`, "500"},
 	} {
 		w := newWorld(t, `{"controllers":[]}`, loop)
 		w.slow = 5 * time.Millisecond
 		id := w.start(runBody(""))
 		time.Sleep(100 * time.Millisecond)
 		w.mu.Lock()
-		w.claim = func() (int, string) { return answer.code, answer.body }
+		w.claim, w.held = func() (int, string) { return answer.code, answer.body }, answer.held
 		w.mu.Unlock()
 		st, _ := w.finish(id)
 		if !strings.Contains(st.Reason, answer.want) {
@@ -467,6 +506,144 @@ func TestRunStopsWhenTheSimulatorIsTaken(t *testing.T) {
 		if code := w.call("POST", "/v1/runs", runBody(""), &e); code != http.StatusConflict {
 			t.Errorf("%s: a new run answered %d", name, code)
 		}
+	}
+}
+
+// wide is an app with enough to press to outlast a test.
+func wide() map[string]screen {
+	app := map[string]screen{"Home": {}}
+	for i := range 2000 {
+		app["Home"][fmt.Sprint("c", i)] = "Home"
+	}
+	return app
+}
+
+func TestAReleasedClaimIsNotTakenAgain(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, wide())
+	w.slow = 2 * time.Millisecond
+	id := w.start(runBody(""))
+	time.Sleep(100 * time.Millisecond)
+	w.mu.Lock()
+	w.held = "[]"
+	w.mu.Unlock()
+	st, _ := w.finish(id)
+	w.mu.Lock()
+	claims := w.claims
+	w.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !strings.Contains(st.Reason, "was released") || w.claims != claims || w.released != 0 {
+		t.Errorf("stopped by %q, %d claims after, %d released", st.Reason, w.claims-claims, w.released)
+	}
+
+	// Let go between the check and the renewal, which then makes a new claim.
+	w2 := newWorld(t, `{"controllers":[]}`, wide())
+	w2.slow = 2 * time.Millisecond
+	id = w2.start(runBody(""))
+	time.Sleep(100 * time.Millisecond)
+	w2.mu.Lock()
+	w2.claim = func() (int, string) {
+		return 200, `{"since":"` + time.Now().Format(time.RFC3339Nano) + `"}`
+	}
+	w2.mu.Unlock()
+	st, _ = w2.finish(id)
+	w2.mu.Lock()
+	defer w2.mu.Unlock()
+	if !strings.Contains(st.Reason, "was released") || w2.released != 1 {
+		t.Errorf("stopped by %q, %d released", st.Reason, w2.released)
+	}
+}
+
+func TestNothingIsPressedOnAnOldClaimCheck(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, wide())
+	w.slow = 2 * time.Millisecond
+	id := w.start(runBody(`,"steps":2000`))
+	count := func() int {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return len(w.presses)
+	}
+	time.Sleep(100 * time.Millisecond)
+	w.mu.Lock()
+	w.slowly = 1200 * time.Millisecond
+	w.mu.Unlock()
+	time.Sleep(700 * time.Millisecond)
+	before := count()
+	time.Sleep(300 * time.Millisecond)
+	if n := count(); before == 0 || n != before {
+		t.Errorf("%d presses while loupe was slow, %d before", n-before, before)
+	}
+	w.mu.Lock()
+	w.slowly = 0
+	w.mu.Unlock()
+	time.Sleep(600 * time.Millisecond)
+	if n := count(); n == before {
+		t.Error("the walk never went on")
+	}
+	w.call("DELETE", "/v1/runs/"+id, "", nil)
+}
+
+func TestAStoppedRunIssuesNothing(t *testing.T) {
+	_, log := io.Pipe()
+	r := newRun("x", runRequest{Targets: []string{simA}, Steps: 10}, caller{}, &appFile{}, nil, "explore", defaultTimings, log)
+	w := r.walkers[0]
+	w.checked = time.Now()
+	r.stop("test")
+	out, err := w.decide(&observation{Active: true, Controller: "Home", Controls: []control{{Name: "a", Kind: "view"}}}, "launch")
+	if out != nil || err != errStopped || r.issued != 0 {
+		t.Errorf("%+v, %v, %d issued", out, err, r.issued)
+	}
+}
+
+func TestAnAppInFrontIsNotAPrompt(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"share": "?", "about": "About"}, "About": {"ok": "Home"}})
+	w.front = "Shop"
+	st, _ := w.finish(w.start(runBody("")))
+	if len(w.tapped) != 0 || len(w.specs) != 3 || st.Reason != "nothing left to press" {
+		t.Errorf("tapped %v, %d launches, %q", w.tapped, len(w.specs), st.Reason)
+	}
+}
+
+func TestBlockedPageDuringAHold(t *testing.T) {
+	w := newWorld(t, `{"controllers":["Checkout"]}`, map[string]screen{
+		"Home": {"list": "List"}, "List": {"row": "Home"}, "Checkout": {"confirm": "Home"}})
+	w.drift = "Checkout"
+	id := w.start(runBody(`,"holdOnNew":true`))
+	after, same := 0, []bool{}
+	for {
+		var page struct {
+			Steps  []step
+			Status string
+		}
+		w.call("GET", fmt.Sprintf("/v1/runs/%s/steps?after=%d", id, after), "", &page)
+		if page.Status == "stopped" && len(page.Steps) == 0 {
+			break
+		}
+		for _, s := range page.Steps {
+			if after = s.N; s.Held {
+				var out map[string]bool
+				w.call("POST", "/v1/runs/"+id+"/continue", fmt.Sprintf(`{"step":%d}`, s.N), &out)
+				same = append(same, out["same"])
+			}
+		}
+	}
+	if w.pressed("Checkout/confirm") != 0 || w.pressed("Home/list") != 1 || !slices.Equal(same, []bool{true, false}) {
+		t.Errorf("presses %v, same %v", w.presses, same)
+	}
+}
+
+func TestFinishedRunsMakeRoom(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, wide())
+	w.slow = 20 * time.Millisecond
+	first := w.start(runBody(""))
+	for range keepRuns + 5 {
+		w.finish(w.start(`{"targets":["` + simB + `"],"package":"a.b","warmupMs":0,"steps":1}`))
+	}
+	var out struct{ Runs []runStatus }
+	w.call("GET", "/v1/runs", "", &out)
+	if len(out.Runs) != keepRuns || out.Runs[0].ID != first || out.Runs[0].Status == "stopped" {
+		t.Errorf("%d runs kept, oldest %+v", len(out.Runs), out.Runs[0].ID)
 	}
 }
 

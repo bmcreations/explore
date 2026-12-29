@@ -50,17 +50,6 @@ static UIView *fingerHit(CGPoint p, UIWindow *w) {
     return nil;
 }
 
-static BOOL related(UIView *a, UIView *b) { return a && b && ([a isDescendantOfView:b] || [b isDescendantOfView:a]); }
-
-static BOOL reachable(UIView *v, UIWindow *w, CGPoint *at) {
-    CGRect r = CGRectIntersection([v convertRect:v.bounds toView:nil], w.bounds);
-    if (CGRectIsNull(r) || r.size.width < 8 || r.size.height < 8) return NO;
-    CGPoint p = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
-    if (!related(fingerHit(p, w), v)) return NO;
-    *at = p;
-    return YES;
-}
-
 // A scroll view counts when a finger somewhere in its visible part would drag it.
 static BOOL scrollReachable(UIView *v, UIWindow *w) {
     CGRect r = CGRectIntersection([v convertRect:v.bounds toView:nil], w.bounds);
@@ -70,15 +59,6 @@ static BOOL scrollReachable(UIView *v, UIWindow *w) {
         if (h && [h isDescendantOfView:v]) return YES;
     }
     return NO;
-}
-
-static CGRect elementFrame(id e, UIWindow *w) { return [w convertRect:[e accessibilityFrame] fromCoordinateSpace:w.screen.coordinateSpace]; }
-static BOOL elementReachable(id e, UIView *host, UIWindow *w, CGPoint *at) {
-    CGRect f = elementFrame(e, w);
-    CGPoint p = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
-    if (!CGRectContainsPoint(w.bounds, p) || !related(fingerHit(p, w), host)) return NO;
-    *at = p;
-    return YES;
 }
 
 static NSString *ownText(UIView *v) {
@@ -104,18 +84,30 @@ static NSString *labelOf(UIView *v) {
     NSString *t = ownText(v);
     return clip(t.length ? t : firstText(v, 0) ?: v.accessibilityLabel);
 }
-// Every text inside v and what VoiceOver would say, so a row reading "Remove"
-// with "Deletes your account" under it is judged on both.
-static void allText(UIView *v, int depth, NSMutableArray *out) {
-    if (v.accessibilityLabel.length) [out addObject:v.accessibilityLabel];
-    if ([v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) [out addObject:((UILabel *)v).text];
-    if (depth > 8 || out.count > 12) return;
-    for (UIView *s in v.subviews) allText(s, depth + 1, out);
+// Every text and identifier inside v and what VoiceOver would say, so a row
+// reading "Remove" with "Deletes your account" under it is judged on both.
+static const NSUInteger kMostText = 4000, kMostTexts = 200;
+typedef struct {
+    __unsafe_unretained NSMutableOrderedSet<NSString *> *texts, *ids;
+    BOOL cut;
+} Said;
+static void say(NSMutableOrderedSet *to, NSString *s) { if (s.length) [to addObject:s]; }
+static void hear(UIView *v, int depth, Said *to) {
+    if (depth > 40 || to->texts.count > kMostTexts) {
+        to->cut = YES;
+        return;
+    }
+    say(to->texts, v.accessibilityLabel);
+    if ([v isKindOfClass:UILabel.class]) say(to->texts, ((UILabel *)v).text);
+    if ([v isKindOfClass:UIButton.class]) say(to->texts, ((UIButton *)v).currentTitle);
+    if ([v isKindOfClass:UITextField.class]) say(to->texts, ((UITextField *)v).placeholder);
+    say(to->ids, v.accessibilityIdentifier);
+    for (UIView *s in v.subviews) hear(s, depth + 1, to);
 }
-static NSString *spokenBy(UIView *v) {
-    NSMutableArray *a = [NSMutableArray array];
-    allText(v, 0, a);
-    return clip([[NSOrderedSet orderedSetWithArray:a].array componentsJoinedByString:@" "]);
+static NSString *upTo(NSString *s, NSUInteger most, BOOL *cut) {
+    if (s.length <= most) return s ?: @"";
+    *cut = YES;
+    return [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:most].location];
 }
 
 static UISwitch *switchIn(UIView *v, int depth) {
@@ -139,6 +131,44 @@ static BOOL hasTap(UIView *v) {
         if (g.enabled && g.class == UITapGestureRecognizer.class) return YES;
     return NO;
 }
+static BOOL isAlertButton(NSString *cls) {
+    return [cls containsString:@"InterfaceActionCustomViewRepresentation"] || [cls isEqualToString:@"_UIInterfaceActionRepresentationView"];
+}
+
+static BOOL related(UIView *a, UIView *b) { return a && b && ([a isDescendantOfView:b] || [b isDescendantOfView:a]); }
+
+// The control a touch landing on h goes to: the first one from h up to top.
+static UIView *taker(UIView *h, UIView *top) {
+    for (UIView *u = h; u; u = u.superview)
+        if (u == top || [u isKindOfClass:UIControl.class] || isCell(u) || hasTap(u)) return u;
+    return nil;
+}
+
+// Whether a finger in the middle of v presses v. A card with a button in the
+// middle is not pressed there: the button is.
+static BOOL reachable(UIView *v, UIWindow *w, CGPoint *at) {
+    CGRect r = CGRectIntersection([v convertRect:v.bounds toView:nil], w.bounds);
+    if (CGRectIsNull(r) || r.size.width < 8 || r.size.height < 8) return NO;
+    CGPoint p = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    UIView *h = fingerHit(p, w);
+    // An alert's buttons are pressed through a recogniser on the view around them.
+    BOOL loosely = [v isKindOfClass:UISwitch.class] || isAlertButton(NSStringFromClass(v.class));
+    if (loosely ? !related(h, v) : !h || taker(h, v) != v) return NO;
+    *at = p;
+    return YES;
+}
+
+static CGRect elementFrame(id e, UIWindow *w) { return [w convertRect:[e accessibilityFrame] fromCoordinateSpace:w.screen.coordinateSpace]; }
+static BOOL elementReachable(CGRect f, UIView *host, UIWindow *w, CGPoint *at, UIView **by) {
+    CGPoint p = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+    if (!CGRectContainsPoint(w.bounds, p)) return NO;
+    UIView *h = fingerHit(p, w);
+    if (!related(h, host)) return NO;
+    *at = p;
+    *by = [h isDescendantOfView:host] ? taker(h, host) : host;
+    return YES;
+}
+
 static BOOL animates(CALayer *l) {
     for (NSString *k in l.animationKeys) {
         CAAnimation *a = [l animationForKey:k];
@@ -192,7 +222,7 @@ typedef struct {
 } Walk;
 
 static void walkElements(id e, UIView *host, Walk *k, int depth) {
-    if (depth > 24 || k->elements.count > 400) return;
+    if (depth > 24 || k->elements.count > 1000) return;
     if ([e isKindOfClass:UIView.class] && depth > 0) return; // walked as a view
     if ([e isAccessibilityElement]) {
         if (!CGRectIntersectsRect(elementFrame(e, k->window), k->window.bounds)) return;
@@ -201,7 +231,7 @@ static void walkElements(id e, UIView *host, Walk *k, int depth) {
         if (t & UIAccessibilityTraitToggleButton) k->sig = mix(k->sig, [[e accessibilityValue] description]);
         k->sig = mixInt(k->sig, (t & UIAccessibilityTraitSelected) != 0);
         if (t & UIAccessibilityTraitNotEnabled) return;
-        if (t & (UIAccessibilityTraitButton | UIAccessibilityTraitLink | UIAccessibilityTraitTabBar)) [k->elements addObject:@[ e, host ]];
+        [k->elements addObject:@[ e, host ]];
         return;
     }
     NSArray *kids = [e accessibilityElements];
@@ -234,8 +264,7 @@ static void walk(UIView *v, Walk *k) {
             if (ctl) k->sig = mixInt(k->sig, ctl.selected * 3 + ctl.enabled * 5);
             if ([v isKindOfClass:UISwitch.class]) k->sig = mixInt(k->sig, ((UISwitch *)v).on ? 11 : 13);
         }
-        BOOL alertButton = [cls containsString:@"InterfaceActionCustomViewRepresentation"] || [cls isEqualToString:@"_UIInterfaceActionRepresentationView"];
-        if ((ctl.enabled || isCell(v) || hasTap(v) || alertButton) && v.userInteractionEnabled && !inert(v, cls)) [k->views addObject:v];
+        if ((ctl.enabled || isCell(v) || hasTap(v) || isAlertButton(cls)) && v.userInteractionEnabled && !inert(v, cls)) [k->views addObject:v];
         if ([cls containsString:@"HostingView"]) walkElements(v, v, k, 0);
         if ([v isKindOfClass:UIScrollView.class] && ![v isKindOfClass:UITextView.class] && ((UIScrollView *)v).scrollEnabled) {
             UIScrollView *s = (UIScrollView *)v;
@@ -289,6 +318,27 @@ static NSString *numbered(NSCountedSet *seen, NSString *cls, NSString *label) {
     return [NSString stringWithFormat:@"%@#%lu", base, (unsigned long)[seen countForObject:base]];
 }
 
+static NSString *identOf(id e) { return [e respondsToSelector:@selector(accessibilityIdentifier)] ? [e accessibilityIdentifier] : nil; }
+
+// Adds what these views and elements say to what a is judged on.
+static void judge(Act *a, NSArray<UIView *> *views, NSArray *elements) {
+    NSMutableOrderedSet *texts = [NSMutableOrderedSet orderedSet], *ids = [NSMutableOrderedSet orderedSetWithArray:a.ids ?: @[]];
+    say(texts, a.spoken);
+    Said to = {texts, ids, a.cut};
+    for (UIView *v in views) {
+        hear(v, 0, &to);
+        if (switchIn(v, 0)) a.kind = @"switch"; // pressing a card may flip the switch in it
+    }
+    for (id e in elements) {
+        say(texts, [e accessibilityLabel]);
+        say(ids, identOf(e));
+        if ([e accessibilityTraits] & UIAccessibilityTraitToggleButton) a.kind = @"switch";
+    }
+    BOOL cut = to.cut;
+    a.spoken = upTo([texts.array componentsJoinedByString:@" "], kMostText, &cut);
+    a.ids = ids.array, a.cut = cut;
+}
+
 Snap *snapshot(BOOL controls) {
     Snap *s = [Snap new];
     s.acts = [NSMutableArray array];
@@ -319,37 +369,47 @@ Snap *snapshot(BOOL controls) {
             if (![v isKindOfClass:UIControl.class] && !isCell(v) && ![cls containsString:@"Dimming"] &&
                 v.bounds.size.width * v.bounds.size.height > .5 * w.bounds.size.width * w.bounds.size.height) continue;
             Act *a = [Act new];
-            a.kind = [v isKindOfClass:UISwitch.class] ? @"switch" : @"view";
+            a.kind = @"view";
             a.view = v, a.window = w, a.point = p, a.cls = cls, a.ident = clip(v.accessibilityIdentifier);
             a.frame = [v convertRect:v.bounds toView:nil];
-            a.label = labelOf(v), a.spoken = spokenBy(v);
+            a.label = labelOf(v);
+            judge(a, @[ v ], @[]);
             a.name = numbered(seen, cls, a.label);
             [s.acts addObject:a];
         }
         NSUInteger viewActs = s.acts.count;
         for (NSArray *e in elements) {
-            CGPoint p;
-            if ([e[0] accessibilityTraits] & UIAccessibilityTraitNotEnabled) continue;
-            if (!elementReachable(e[0], e[1], w, &p)) continue;
+            CGRect f = elementFrame(e[0], w);
+            UIAccessibilityTraits t = [e[0] accessibilityTraits];
+            BOOL big = f.size.width * f.size.height > .5 * w.bounds.size.width * w.bounds.size.height;
             NSString *label = clip([e[0] accessibilityLabel]);
-            // A SwiftUI list row is also a cell. Press the cell, name it after its content.
-            Act *cell = nil;
-            for (NSUInteger i = 0; i < viewActs && !cell; i++) {
+            // What accessibility says about the spot a view is pressed at is said
+            // about that view: a SwiftUI list row is a cell and an element, and
+            // only the element has the identifier.
+            Act *twin = nil;
+            CGPoint mid = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            for (NSUInteger i = 0; i < viewActs; i++) {
                 Act *b = s.acts[i];
-                if (b.window == w && hypot(b.point.x - p.x, b.point.y - p.y) < 12) cell = b;
+                if (b.window != w) continue;
+                BOOL same = hypot(b.point.x - mid.x, b.point.y - mid.y) < 12;
+                if (same && !twin) twin = b;
+                if (same || (!big && CGRectContainsPoint(f, b.point))) judge(b, @[], @[ e[0] ]);
             }
-            NSString *ident = [e[0] respondsToSelector:@selector(accessibilityIdentifier)] ? clip([e[0] accessibilityIdentifier]) : @"";
-            if (cell) {
-                cell.name = numbered(seen, @"cell", label);
-                cell.spoken = clip([NSString stringWithFormat:@"%@ %@", label, cell.spoken]);
-                if (!cell.ident.length) cell.ident = ident;
+            if (!(t & (UIAccessibilityTraitButton | UIAccessibilityTraitLink | UIAccessibilityTraitTabBar | UIAccessibilityTraitToggleButton))) continue;
+            CGPoint p;
+            UIView *by;
+            if (!elementReachable(f, e[1], w, &p, &by)) continue;
+            NSString *ident = clip(identOf(e[0]));
+            if (twin) { // press the view, and name a cell after its content
+                if (isCell(twin.view)) twin.name = numbered(seen, @"cell", label);
+                if (!twin.ident.length) twin.ident = ident;
                 continue;
             }
             Act *a = [Act new];
-            a.kind = [e[0] accessibilityTraits] & UIAccessibilityTraitToggleButton ? @"switch" : @"element";
+            a.kind = @"element";
             a.element = e[0], a.host = e[1], a.window = w, a.point = p, a.cls = @"AX", a.ident = ident;
-            a.frame = elementFrame(e[0], w);
-            a.label = label, a.spoken = label;
+            a.frame = f, a.label = label;
+            judge(a, by == e[1] ? @[] : @[ by ], @[ e[0] ]); // a touch would go to by
             a.name = numbered(seen, @"AX", label);
             [s.acts addObject:a];
         }
@@ -362,6 +422,7 @@ Snap *snapshot(BOOL controls) {
         Act *a = [Act new];
         a.kind = @"scroll", a.view = v, a.window = v.window, a.cls = NSStringFromClass(v.class);
         a.ident = clip(v.accessibilityIdentifier), a.label = @"", a.spoken = @"";
+        a.ids = a.ident.length ? @[ v.accessibilityIdentifier ] : @[];
         a.frame = [v convertRect:v.bounds toView:nil];
         int page = v.contentOffset.y / MAX(1, v.bounds.size.height * .7) + .5;
         a.name = numbered(seen, @"SCROLL", [NSString stringWithFormat:@"%@ p%d", a.cls, page]);
@@ -374,7 +435,9 @@ Snap *snapshot(BOOL controls) {
     // UIKit takes an alert's view off screen while iOS shows a prompt of its own.
     if (!alerts.count && [s.top isKindOfClass:UIAlertController.class]) [alerts addObject:(UIAlertController *)s.top];
     s.visible = names.array;
-    if (alerts.count) s.alert = clip([NSString stringWithFormat:@"%@ %@", alerts.lastObject.title ?: @"", alerts.lastObject.message ?: @""]);
+    BOOL cut = NO;
+    if (alerts.count) s.alert = upTo([NSString stringWithFormat:@"%@ %@", alerts.lastObject.title ?: @"", alerts.lastObject.message ?: @""], kMostText, &cut);
+    s.alertCut = cut;
     for (UIAlertController *c in alerts)
         for (UIAlertAction *x in c.actions)
             for (Act *a in s.acts)
@@ -384,23 +447,22 @@ Snap *snapshot(BOOL controls) {
     return s;
 }
 
-// Whether a control reported earlier is still there to be pressed. The app kept
-// running while the answer was on its way, and a row may now be another row.
-BOOL stillThere(Act *a) {
-    if (!a.window || a.window.hidden) return NO;
-    UIViewController *loose = looseOwner(a.element ? a.host : a.view);
-    if (loose && leaving(loose)) return NO;
-    CGPoint p;
-    if (a.element) {
-        if (!a.host.window || ![clip([a.element accessibilityLabel]) isEqualToString:a.label]) return NO;
-        if (!elementReachable(a.element, a.host, a.window, &p)) return NO;
-    } else {
-        UIView *v = a.view;
-        if (!v || v.window != a.window || v.hidden) return NO;
-        if ([a.kind isEqualToString:@"scroll"]) return scrollReachable(v, a.window);
-        if ([v isKindOfClass:UIControl.class] && !((UIControl *)v).enabled) return NO;
-        if (![labelOf(v) isEqualToString:a.label] || !reachable(v, a.window, &p)) return NO;
+static BOOL same(NSObject *a, NSObject *b) { return a == b || [a isEqual:b]; }
+
+// A control reported earlier, as it is now, or nil when it is no longer what
+// was judged. The app kept running while the answer was on its way: a row may be
+// another row, and a button may say something else.
+Act *stillThere(Snap *shown, Act *a) {
+    Snap *s = snapshot(YES);
+    if (!s.top || s.top != shown.top || s.remote != shown.remote || !same(s.alert, shown.alert) || !same(s.visible, shown.visible)) return nil;
+    for (Act *b in s.acts) {
+        if (![b.name isEqualToString:a.name]) continue;
+        // SwiftUI may make a new element for the same button.
+        BOOL one = a.element ? b.host == a.host && (b.element == a.element || CGRectEqualToRect(b.frame, a.frame)) : b.view == a.view;
+        if (!one || b.window != a.window || !same(b.kind, a.kind) || !same(b.cls, a.cls) || !same(b.ident, a.ident) || !same(b.label, a.label) ||
+            !same(b.spoken, a.spoken) || !same(b.ids, a.ids) || b.destructive != a.destructive || b.cut != a.cut) return nil;
+        UIViewController *loose = looseOwner(b.element ? b.host : b.view);
+        return loose && leaving(loose) ? nil : b;
     }
-    a.point = p;
-    return YES;
+    return nil;
 }
