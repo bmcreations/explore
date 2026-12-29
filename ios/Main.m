@@ -84,6 +84,11 @@ static void look(void) {
         return;
     }
     s = snapshot(YES);
+    if (!timeout && (s.moving || s.sig != gLast)) { // reading it can set off a layout or an animation
+        gLast = 0, gStable = 0, gChanged = nowMs();
+        lookAgain(1);
+        return;
+    }
     // Nothing to press means the next screen hasn't drawn yet. An alert UIKit
     // keeps hidden never gets anything, so that wait is short. It starts when
     // the tree goes quiet: an alert's own animation takes longer than this.

@@ -222,6 +222,22 @@ static UIViewController *looseOwner(UIView *v) {
     return nil;
 }
 
+// After a pop to a page with nothing to go back to, the navigation bar keeps
+// drawing the old back button for a few milliseconds. It must not be read as a
+// control of that page. An app may draw one of its own there, so the wait is
+// short and once per view.
+static BOOL staleBack(UIView *v) {
+    static NSMapTable<UIView *, NSNumber *> *since;
+    if (![v isKindOfClass:UIControl.class] || ![v.accessibilityIdentifier isEqualToString:@"BackButton"]) return NO;
+    UIView *u = v.superview;
+    while (u && ![u isKindOfClass:UINavigationBar.class]) u = u.superview;
+    UINavigationBar *bar = (UINavigationBar *)u;
+    if (!bar || bar.backItem || bar.topItem.leftBarButtonItems.count) return NO;
+    if (!since) since = [NSMapTable weakToStrongObjectsMapTable];
+    if (![since objectForKey:v]) [since setObject:@(nowMs()) forKey:v];
+    return nowMs() - [since objectForKey:v].doubleValue < kLooseMs;
+}
+
 typedef struct {
     __unsafe_unretained UIWindow *window;
     __unsafe_unretained NSMutableOrderedSet *loose; // controllers of views left behind
@@ -257,7 +273,7 @@ static void walk(UIView *v, Walk *k) {
     if (v.hidden || v.alpha < 0.01) return;
     BOOL on = CGRectIntersectsRect([v convertRect:v.bounds toView:nil], k->window.bounds);
     if (!on && v.clipsToBounds) return;
-    if (animates(v.layer)) k->moving = YES;
+    if (animates(v.layer) || staleBack(v)) k->moving = YES;
     if (v.layer.needsLayout) k->unlaid = YES;
     UIResponder *owner = v.nextResponder;
     if ([owner isKindOfClass:UIViewController.class] && !attached((UIViewController *)owner)) {

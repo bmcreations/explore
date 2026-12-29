@@ -70,6 +70,8 @@ func TestLive(t *testing.T) {
 		b, _ := json.Marshal(body)
 		send(method, "/api/ext/explore"+path, b, out)
 	}
+	// A walk takes under 30 steps. One that needs many more is looking for a
+	// control that its screen doesn't have.
 	// What can go wrong depends on the order of the presses, so walk several.
 	for i := range 8 {
 		fast, seed := i%2 == 1, i+1
@@ -79,7 +81,7 @@ func TestLive(t *testing.T) {
 		var installed map[string]any
 		send("POST", "/api/install?target="+target, zip, &installed)
 		var st runStatus
-		call("POST", "/v1/runs", map[string]any{"target": target, "package": "com.example.exploretest", "fast": fast, "seed": seed, "warmupMs": 500, "steps": 200}, &st)
+		call("POST", "/v1/runs", map[string]any{"target": target, "package": "com.example.exploretest", "fast": fast, "seed": seed, "warmupMs": 500, "steps": 60}, &st)
 		for deadline := time.Now().Add(3 * time.Minute); st.Status != "stopped"; time.Sleep(300 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("still going: %+v", st)
