@@ -189,10 +189,13 @@ static BOOL animates(CALayer *l) {
 // good, so the wait is short and once per class.
 static const double kLooseMs = 300;
 static NSMutableSet<NSString *> *gLooseClasses;
+// Where the chain up from the top controller ends. Usually that is the window's
+// root, but a presented controller doesn't always name who presented it.
+static __weak UIViewController *gTopRoot;
 static BOOL attached(UIViewController *v) {
     while (v) {
         UIViewController *up = v.parentViewController ?: v.presentingViewController;
-        if (!up) return v.view.window.rootViewController == v;
+        if (!up) return v == gTopRoot || v.view.window.rootViewController == v;
         v = up;
     }
     return NO;
@@ -291,6 +294,9 @@ static UIViewController *topController(void) {
         if (!next) break;
         v = next;
     }
+    UIViewController *root = v, *up;
+    while ((up = root.parentViewController ?: root.presentingViewController)) root = up;
+    gTopRoot = root;
     return v;
 }
 
