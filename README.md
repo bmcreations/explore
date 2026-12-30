@@ -115,7 +115,8 @@ is in front, so a button in your app that reads like a prompt's is left alone.
 - After the warm-up, calls to UIKit's push, pop, present and dismiss methods run
   as if the app had asked for no animation, so a custom transition is skipped too.
   A subclass that runs its own without calling UIKit's method keeps it. The new
-  screen is drawn; the frames on the way to it are not.
+  screen is drawn without the frames on the way to it. With too few cores free, a
+  screen can be replaced before iOS puts it on the display.
 - The keyboard never appears, and its layout is not computed.
 - Web pages stay blank. WebKit's content, rendering and networking processes
   never start. The web views' cookie store and site data read as empty, and
@@ -155,6 +156,12 @@ On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox:
 CPU time covers everything running in the simulators, loupe and explore. For the
 last three rows, 14 high-priority threads kept 14 of the 18 cores busy. The other
 four were for the whole Mac, and its other work took about one of them.
+
+"Drawn" means the app's windows were showing, not that every screen reached the
+display. In ten recorded replays of the list below with all cores free, 95 to 98%
+of the steps did. In three with four cores free, 29 to 31% did: the app went
+through every step, but iOS skipped most of the drawing. Don't compare a drawn
+time with four cores to one from a tool that shows every screen.
 
 Loupe booted the simulators in its slim mode. Two iOS services were also stopped
 in each: `com.apple.managedappdistributiond`, which relaunched every ten seconds
