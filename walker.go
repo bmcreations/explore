@@ -12,6 +12,7 @@ import (
 // reply tells the library what to do next.
 type reply struct {
 	Op    string `json:"op"`              // press, reset, observe or stop
+	On    string `json:"on,omitempty"`    // observe: first close what covers this controller
 	Index int    `json:"index,omitempty"` // press: which of the observation's controls
 	Ms    int64  `json:"ms,omitempty"`    // observe: wait up to this long for the app to be active
 
@@ -52,6 +53,8 @@ type walker struct {
 	list    []press   // what is left of a replay
 	missing time.Time // since when the list's next control hasn't been there
 	looking bool      // asked for another look because of that
+	entry   *press    // the list's entry that was pressed last
+	gone    int       // how often its control changed before the press
 
 	claimed time.Time // when the claim the run started with was made; set before the loop
 
@@ -70,6 +73,8 @@ var (
 )
 
 func (w *walker) loop() {
+	walkBegins()
+	defer walkEnds()
 	defer func() {
 		w.run.mu.Lock()
 		w.token, w.expecting = "", false
@@ -188,6 +193,7 @@ func (w *walker) next(wait time.Duration) (*observation, error) {
 		if !ok {
 			return nil, errLost
 		}
+		hurry()
 		return o, nil
 	case <-w.run.done:
 		return nil, errStopped
@@ -233,7 +239,16 @@ func (w *walker) handle(o *observation) (*reply, error) {
 		r.stop("the library can't run here: missing " + strings.Join(o.Problems, ", "))
 		return nil, errStopped
 	}
+	gone := w.entry != nil && o.Result == "gone"
+	missed := w.retry(gone)
 	if !o.Active {
+		if gone { // the control changed before the prompt came up, so it isn't what raised it
+			r.mu.Lock()
+			r.addLocked(step{Target: w.target, Action: w.last.action, Control: w.last.control,
+				From: w.at, FromController: w.atCtl, Gone: true, Missed: missed})
+			r.mu.Unlock()
+			w.last = move{action: "change"}
+		}
 		return w.prompt()
 	}
 	w.prompted = false
@@ -258,12 +273,15 @@ func (w *walker) handle(o *observation) (*reply, error) {
 	blocked := r.app.blockedController(o)
 	looked := w.looking
 	w.looking = false
-	if looked && key == w.at && o.Sig == w.atSig && blocked == "" {
+	if looked && o.Result != "uncovered" && key == w.at && o.Sig == w.atSig && blocked == "" {
 		return w.decide(o, "change")
 	}
 	s := step{Target: w.target, Action: w.last.action, Control: w.last.control, From: w.at, FromController: w.atCtl,
 		To: key, Controller: o.Controller, Sig: o.Sig, Alert: o.IsAlert, Sheet: o.Sheet, Timeout: o.Timeout,
-		Gone: o.Result == "gone", SettleMs: o.SettleMs}
+		Gone: o.Result == "gone", Missed: missed, SettleMs: o.SettleMs}
+	if o.Result == "uncovered" {
+		s.Action = "dismiss"
+	}
 
 	r.mu.Lock()
 	if r.stopped() {
@@ -431,7 +449,14 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		if look {
 			w.last, w.looking = move{action: "change"}, true
 			r.mu.Unlock()
-			return &reply{Op: "observe"}, nil
+			out := &reply{Op: "observe"}
+			if p.On != o.Controller {
+				out.On = p.On
+			}
+			return out, nil
+		}
+		if c != nil {
+			w.entry = &p
 		}
 		pick, over, why = c, !ok, "end of the replay"
 		if p.Action == "reset" {

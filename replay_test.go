@@ -129,6 +129,69 @@ func TestAReplayWaitsForAControl(t *testing.T) {
 	}
 }
 
+func TestAReplayClosesWhatCoversItsScreen(t *testing.T) {
+	app := shop()
+	app["Tip"] = screen{"close": "List"}
+	w := newWorld(t, `{"controllers":[]}`, app)
+	w.tip = true
+	id := w.start(replayBody([]string{simA}, []press{
+		{Action: "press", On: "Home", Name: "list"},
+		{Action: "press", On: "List", Name: "row"},
+		{Action: "press", On: "Detail", Name: "done"},
+	}))
+	st, steps := w.finish(id)
+	if got := strings.Join(w.pressesNow(), " "); st.Missed != 0 || got != "Home/list List/row Detail/done" {
+		t.Errorf("missed %d, pressed %s", st.Missed, got)
+	}
+	if s := steps[2]; s.Action != "dismiss" || s.FromController != "Tip" || s.Controller != "List" || s.Control != nil {
+		t.Errorf("closing the tip was recorded as %+v", s)
+	}
+	var again struct{ Replay [][]press }
+	if code := w.call("GET", "/v1/runs/"+id+"/replay", "", &again); code != http.StatusOK || len(again.Replay[0]) != 3 {
+		t.Errorf("replaying it again: %d %+v", code, again)
+	}
+}
+
+func TestAReplayPressesAgainWhatWasGone(t *testing.T) {
+	for _, c := range []struct {
+		flaky, missed int
+		pressed       string
+	}{{2, 0, "Home/list List/row"}, {3, 2, ""}} {
+		w := newWorld(t, `{"controllers":[]}`, shop())
+		w.flaky = c.flaky
+		st, _ := w.finish(w.start(replayBody([]string{simA}, []press{
+			{Action: "press", On: "Home", Name: "list"},
+			{Action: "press", On: "List", Name: "row"},
+		})))
+		if got := strings.Join(w.pressesNow(), " "); st.Missed != c.missed || got != c.pressed {
+			t.Errorf("gone %d times: missed %d, pressed %q", c.flaky, st.Missed, got)
+		}
+	}
+}
+
+func TestAReplayGivesUpOnWhatKeepsBeingCovered(t *testing.T) {
+	app := shop()
+	app["Tip"] = screen{"close": "List"}
+	w := newWorld(t, `{"controllers":[]}`, app)
+	w.tips, w.flaky = true, 10
+	st, _ := w.finish(w.start(replayBody([]string{simA}, []press{{Action: "press", On: "Home", Name: "list"}})))
+	if w.flaky != 7 || st.Missed != 1 || len(w.pressesNow()) != 0 {
+		t.Errorf("%d tries left, missed %d, pressed %v", w.flaky, st.Missed, w.pressesNow())
+	}
+}
+
+func TestAReplayPressesAgainAfterAPrompt(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, shop())
+	w.late, w.flaky = true, 1
+	st, _ := w.finish(w.start(replayBody([]string{simA}, []press{
+		{Action: "press", On: "Home", Name: "list"},
+		{Action: "press", On: "List", Name: "row"},
+	})))
+	if got := strings.Join(w.pressesNow(), " "); st.Missed != 0 || got != "Home/list List/row" {
+		t.Errorf("missed %d, pressed %q", st.Missed, got)
+	}
+}
+
 func TestAReplayDoesNotRepeatACrash(t *testing.T) {
 	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"boom": "!", "about": "About"}, "About": {"ok": "Home"}})
 	st, _ := w.finish(w.start(replayBody([]string{simA}, []press{

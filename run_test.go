@@ -54,6 +54,9 @@ type world struct {
 	front    string        // the app in front when a prompt is up; blank is iOS
 	away     int           // looks at the root, after the first, that don't show "rare"
 	drift    string        // the screen the app moves to by itself while a step is held
+	tip      bool          // the screen "Tip" comes up over the one the next press leads to
+	tips     bool          // and over each screen whose control changed
+	flaky    int           // how many presses find their control changed
 	specs    []map[string]string
 }
 
@@ -192,11 +195,12 @@ func (w *world) runApp(target, token string) {
 	if w.garbage {
 		io.WriteString(c, "{\"active\":1}\n")
 	}
-	at, stack, looks := w.root, []string{}, 0
+	at, stack, looks, result := w.root, []string{}, 0, "ok"
 	enc := json.NewEncoder(c)
 	for {
 		var names []string
-		o := observation{Active: true, Controller: at, Sig: at, Result: "ok"}
+		o := observation{Active: true, Controller: at, Sig: at, Result: result}
+		result = "ok"
 		w.mu.Lock()
 		o.Active = !w.prompt[target]
 		w.mu.Unlock()
@@ -238,6 +242,11 @@ func (w *world) runApp(target, token string) {
 			w.mu.Lock()
 			if w.drift != "" && at != w.root {
 				at, w.drift = w.drift, ""
+			} else if m.On == at {
+				w.t.Errorf("asked to uncover %s, which is on top", at)
+			}
+			if n := len(stack); m.On != "" && at == "Tip" && stack[n-1] == m.On {
+				at, stack, result = m.On, stack[:n-1], "uncovered"
 			}
 			w.mu.Unlock()
 		case "reset":
@@ -247,6 +256,19 @@ func (w *world) runApp(target, token string) {
 			w.mu.Lock()
 			if w.late {
 				w.late, w.prompt[target] = false, true
+				if w.flaky > 0 {
+					w.flaky--
+					result = "gone"
+				}
+				w.mu.Unlock()
+				continue
+			}
+			if w.flaky > 0 {
+				w.flaky--
+				result = "gone"
+				if w.tips {
+					stack, at = append(stack, at), "Tip"
+				}
 				w.mu.Unlock()
 				continue
 			}
@@ -270,6 +292,9 @@ func (w *world) runApp(target, token string) {
 			default:
 				stack = append(stack, at)
 				at = to
+				if w.tip {
+					stack, at, w.tip = append(stack, at), "Tip", false
+				}
 			}
 			w.mu.Unlock()
 		}

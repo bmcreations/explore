@@ -48,7 +48,7 @@ Errors are `{"error": "..."}`.
   there the controls are known by their labels.
 - `looks` counts distinct screens with text and switch positions included, so it
   is usually the larger number. See [Counting screens](#counting-screens).
-- `missed` counts the entries of a replay whose control wasn't there.
+- `missed` counts the entries of a replay that were never pressed.
 - `elapsedMs` runs from the moment every simulator is ready to the last step, so
   it leaves out the launch and the warm-up.
 - `skipped` lists each control that was not pressed and why: `app file`, `text`
@@ -66,12 +66,15 @@ Errors are `{"error": "..."}`.
 ```
 
 - `action` is `launch`, `press`, `scroll`, `reset` (back to the first screen),
-  `relaunch`, or `change` for something the app did by itself.
+  `relaunch`, `change` for something the app did by itself, or `dismiss` when a
+  replay closed what covered the screen of its next entry.
 - `from` and `to` are state keys. They are the same from one run to the next for
   the same build, so a caller can store them.
 - `new` is set the first time a run sees the state.
-- `gone` means the control changed before the press and nothing was pressed.
-- `missed` means a replay's control wasn't there and nothing was pressed.
+- `gone` means the control changed before the press and nothing was pressed. A
+  replay tries that entry again.
+- `missed` means a replay's control wasn't there, or was `gone` three times, and
+  nothing was pressed.
 - `timeout` means the screen was still moving after 1.5 s.
 - `boundary` is `prompt` (iOS covered the app), `blocked` (a controller the app
   file names) or `lost` (the app crashed or stopped answering). The control that
@@ -107,6 +110,10 @@ to `/v1/runs`. An entry looks like this:
   that would otherwise have the same name.
 - `label`, and `at`, the control's centre in points, are for other tools.
 
+If something is presented over the entry's screen, such as a tip that appeared
+late, the replay closes it first. A control that changes just before its press is
+tried up to three times.
+
 A control that isn't there gets half a second to turn up. Then its entry is a step
 with `missed`, and so is each entry straight after it whose control isn't there
 either, without another wait. One miss can cause many: if the press would have
@@ -115,9 +122,10 @@ opened a screen, everything on that screen is missed too. Compare `missed` and
 
 A replay takes no `steps` or `seed`. The app file, the risky words and
 `switches` apply as in any run, and a control that led to a crash or a blocked
-screen is missed from then on. The request can be up to 32 MiB. A run that relaunched the app, or met a prompt, a
-crash or a blocked screen, can't be replayed and answers 409. Runs are kept in
-memory, so fetch the replay before explore restarts.
+screen is missed from then on. The request can be up to 32 MiB. A run that
+relaunched the app, or met a prompt, a crash or a blocked screen, can't be
+replayed and answers 409. Runs are kept in memory, so fetch the replay before
+explore restarts.
 
 ## Counting screens
 

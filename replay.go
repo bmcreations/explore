@@ -92,7 +92,7 @@ func (r *run) replay() (*replayRequest, error) {
 		}
 		p := press{Action: s.Action, On: s.FromController}
 		switch {
-		case s.Gone || s.Missed || s.Action == "launch" || s.Action == "change":
+		case s.Gone || s.Missed || s.Action == "launch" || s.Action == "change" || s.Action == "dismiss":
 			continue // nothing was pressed
 		case s.Control != nil:
 			f := s.Control.Frame
@@ -116,6 +116,24 @@ func (s *server) getReplay(w http.ResponseWriter, _ *http.Request, x *run) {
 		return
 	}
 	writeJSON(w, http.StatusOK, q)
+}
+
+// retry looks at how the press of the list's last entry went. One whose control
+// had changed goes back on the list, and after the third time it is missed.
+func (w *walker) retry(gone bool) (missed bool) {
+	p := w.entry
+	w.entry = nil
+	switch {
+	case p == nil: // nothing was pressed since, so the count stands
+	case !gone:
+		w.gone = 0
+	case w.gone == 2:
+		w.gone, missed = 0, true
+	default:
+		w.gone++
+		w.list = append([]press{*p}, w.list...)
+	}
+	return missed
 }
 
 // followLocked takes the next entry off the walker's list. A control that isn't
@@ -142,7 +160,7 @@ func (w *walker) followLocked(o *observation, usable []*control) (p press, c *co
 				if time.Since(w.missing) < w.run.t.Turnup {
 					return p, nil, true, true
 				}
-				w.list = w.list[1:]
+				w.list, w.gone = w.list[1:], 0
 				w.run.addLocked(step{Target: w.target, Action: p.Action, Control: &control{Name: p.Name, Label: p.Label},
 					From: w.at, FromController: w.atCtl, Missed: true})
 				continue

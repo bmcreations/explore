@@ -389,12 +389,15 @@ static void walk(UIView *v, Walk *k) {
     if (k->placing) k->place = mixInt(k->place, 1); // up again
 }
 
-static UIViewController *topController(void) {
+// topWithout is the controller on top if cover, which another one presented,
+// weren't there.
+static UIViewController *topWithout(UIViewController *cover) {
     UIWindow *w = appWindows().firstObject;
     UIViewController *v = w.rootViewController;
     while (v) {
         UIViewController *next = nil;
-        if (v.presentedViewController && !v.presentedViewController.isBeingDismissed) next = v.presentedViewController;
+        UIViewController *p = v.presentedViewController;
+        if (p && p != cover && !p.isBeingDismissed) next = p;
         else if ([v isKindOfClass:UINavigationController.class]) next = ((UINavigationController *)v).topViewController;
         else if ([v isKindOfClass:UITabBarController.class]) next = ((UITabBarController *)v).selectedViewController;
         if (!next)
@@ -403,10 +406,28 @@ static UIViewController *topController(void) {
         if (!next) break;
         v = next;
     }
-    UIViewController *root = v, *up;
+    return v;
+}
+
+static UIViewController *topController(void) {
+    UIViewController *v = topWithout(nil), *root = v, *up;
     while ((up = root.parentViewController ?: root.presentingViewController)) root = up;
     gTopRoot = root;
     return v;
+}
+
+// uncover closes what was presented over the controller of this class, if there
+// is one. top is the controller the last report was about: if another one has
+// come up since, nobody has judged it yet, and nothing is closed.
+BOOL uncover(NSString *controller, UIViewController *top) {
+    if (!top || topWithout(nil) != top) return NO;
+    for (UIViewController *v = topWithout(nil); v; v = v.parentViewController ?: v.presentingViewController) {
+        UIViewController *under = v.parentViewController ? nil : v.presentingViewController;
+        if (!under || ![NSStringFromClass(topWithout(v).class) isEqualToString:controller]) continue;
+        [under dismissViewControllerAnimated:NO completion:nil];
+        return YES;
+    }
+    return NO;
 }
 
 static void collectVisible(UIViewController *v, NSMutableOrderedSet *names, NSMutableArray *alerts) {

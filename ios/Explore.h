@@ -36,6 +36,7 @@ Snap *snapshot(BOOL controls);
 Snap *snapshotIfStill(uint64_t sig);    // with controls, but only on a screen that is still and has this sig
 NSArray<UIWindow *> *appWindows(void);
 Act *stillThere(Snap *shown, Act *a, BOOL numbers);
+BOOL uncover(NSString *controller, UIViewController *top);
 void watchKeyboard(void);
 extern BOOL gFastReads;                 // don't ask again what a finger reaches on a screen seen before; screens of other processes are empty
 

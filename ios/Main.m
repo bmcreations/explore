@@ -126,6 +126,7 @@ static void act(NSDictionary *m) {
         startWaiting();
     } else if ([op isEqualToString:@"observe"]) {
         gPatience = MAX(kInactiveMs, [m[@"ms"] doubleValue]);
+        if ([m[@"on"] length] && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && uncover(m[@"on"], gShown.top)) gResult = @"uncovered";
         startWaiting();
     } else {
         gDone = YES;

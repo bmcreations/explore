@@ -345,6 +345,7 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		hurry()
 		o := &observation{}
 		if err := json.Unmarshal(line, o); err != nil {
 			wk.run.stop(fmt.Sprintf("%s sent something unreadable: %v", wk.target, err))

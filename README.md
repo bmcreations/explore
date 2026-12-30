@@ -140,18 +140,17 @@ On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox:
 
 | Simulators | Drawn | Cores left free | Time | Range | CPU time | Cores used, on average |
 |---|---|---|---|---|---|---|
-| 4 | yes | all | 6.7 s | 6.1 to 7.7 s | 42 s | 6.5 |
-| 4 | `headless` | all | 5.8 s | 5.6 to 7.2 s | 26 s | 4.4 |
-| 3 | `headless` | all | 7.3 s | 6.9 to 9.5 s | 24 s | 3.3 |
-| 2 | `headless` | all | 11.0 s | 9.8 to 12.5 s | 24 s | 2.2 |
-| 4 | `headless` | 4 | 8.7 s | 7.7 to 11.5 s | 26 s | 3.0 |
-| 3 | `headless` | 4 | 9.2 s | 8.4 to 11.1 s | 25 s | 2.6 |
-| 4 | yes | 4 | 15.7 s | 14.1 to 21.9 s | 39 s | 2.5 |
+| 4 | yes | all | 6.2 s | 5.5 to 7.5 s | 40 s | 6.4 |
+| 4 | `headless` | all | 5.2 s | 5.0 to 5.4 s | 21 s | 4.1 |
+| 3 | `headless` | all | 6.6 s | 6.1 to 7.4 s | 20 s | 3.0 |
+| 2 | `headless` | all | 10.0 s | 9.3 to 12.6 s | 20 s | 2.0 |
+| 4 | `headless` | 4 | 7.7 s | 6.8 to 8.2 s | 26 s | 3.4 |
+| 3 | `headless` | 4 | 8.9 s | 8.3 to 9.9 s | 26 s | 2.9 |
+| 4 | yes | 4 | 10.1 s | 9.4 to 12.0 s | 34 s | 3.3 |
 
 CPU time covers everything running in the simulators, loupe and explore. For the
 last three rows, 14 high-priority threads kept 14 of the 18 cores busy. The other
-four were for the whole Mac. Its other work took about one of them during the
-`headless` rows and about two during the drawn one, which was measured later.
+four were for the whole Mac, and its other work took about one of them.
 
 ## Compare two setups
 
@@ -159,7 +158,8 @@ Every walk above chose its own presses. To time the same work somewhere else,
 [record a walk and replay it](docs/api.md#replaying-a-run).
 [`walks/firefox.json`](walks/firefox.json) is one of 376 presses for four
 simulators, recorded on Firefox 162.1 (commit `0d5a887`, the `Fennec` scheme
-built with `-O`) and iOS 27.2 on the iPhone 17e. Add your simulators and send it:
+built with `-O`) and iOS 27.2 on the iPhone 17e. It replaces an earlier list, so
+times from that one don't compare. Add your simulators and send it:
 
 ```sh
 jq '.targets = ["sim:<udid>", "sim:<udid>", "sim:<udid>", "sim:<udid>"]' walks/firefox.json |
@@ -172,19 +172,25 @@ Median of eight replays on the same Mac:
 
 | Drawn | Cores left free | Time | Range | CPU time | Different screens | Missed presses |
 |---|---|---|---|---|---|---|
-| yes | all | 8.1 s | 7.5 to 8.4 s | 47 s | 239 | 1 to 7 |
-| yes | 4 | 17.4 s | 14.2 to 22.1 s | 40 s | 240 | 0 to 7 |
-| `headless` | 4 | 12.0 s | 10.1 to 13.5 s | 27 s | 240 | 0 to 7 |
+| yes | all | 7.1 s | 7.0 to 7.8 s | 40 s | 250 | 0 to 8 |
+| `headless` | all | 6.4 s | 6.1 to 6.8 s | 24 s | 252 | none |
+| yes | 4 | 11.3 s | 10.2 to 11.7 s | 36 s | 251 | 0 to 8 |
+| `headless` | 4 | 8.9 s | 8.1 to 10.0 s | 28 s | 252 | 0 to 8 |
 
 The clock starts when every simulator has reported its first screen, so launch
 and warm-up are left out, and it stops at the last step.
 [Counting screens](docs/api.md#counting-screens) says what makes one different.
 
-With four cores, these replays took longer than the walks above that chose their
-presses. One possible reason is that a simulator that finishes its list early
-can't take over another's presses. A replay can also lose its place. In one more replay, a press that went missing took 58 others
-with it, so check `missed` before you use a time. The list leaves out Firefox's
-top sites and news stories, which it downloads and which change.
+A replay can lose its place. Most misses above came from one settings button
+that wasn't there, which took the next six presses with it. An earlier run on
+this list lost 37, so check `missed` before you use a time.
+
+The list was recorded as a longer walk of 440 presses. It ends where, on average,
+its replays with four cores had made 376, so the four simulators finish at about
+the same time. It was picked from several recordings for few misses and many
+different screens. The recording left out Firefox's top sites, news stories and
+surveys, which come from the network and change, and some buttons: the address
+bar, search, Google Lens, importing browser data and Edit.
 
 ## Limits
 
