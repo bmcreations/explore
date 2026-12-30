@@ -146,10 +146,45 @@ On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox:
 | 2 | `headless` | all | 11.0 s | 9.8 to 12.5 s | 24 s | 2.2 |
 | 4 | `headless` | 4 | 8.7 s | 7.7 to 11.5 s | 26 s | 3.0 |
 | 3 | `headless` | 4 | 9.2 s | 8.4 to 11.1 s | 25 s | 2.6 |
+| 4 | yes | 4 | 15.7 s | 14.1 to 21.9 s | 39 s | 2.5 |
 
 CPU time covers everything running in the simulators, loupe and explore. For the
-last two rows, 14 high-priority threads kept 14 of the 18 cores busy. The other
-four were for the whole Mac, whose other work took about one of them.
+last three rows, 14 high-priority threads kept 14 of the 18 cores busy. The other
+four were for the whole Mac. Its other work took about one of them during the
+`headless` rows and about two during the drawn one, which was measured later.
+
+## Compare two setups
+
+Every walk above chose its own presses. To time the same work somewhere else,
+[record a walk and replay it](docs/api.md#replaying-a-run).
+[`walks/firefox.json`](walks/firefox.json) is one of 376 presses for four
+simulators, recorded on Firefox 162.1 (commit `0d5a887`, the `Fennec` scheme
+built with `-O`) and iOS 27.2 on the iPhone 17e. Add your simulators and send it:
+
+```sh
+jq '.targets = ["sim:<udid>", "sim:<udid>", "sim:<udid>", "sim:<udid>"]' walks/firefox.json |
+  curl -sk -X POST https://localhost:18456/api/ext/explore/v1/runs \
+    -H "Authorization: Bearer $(cat ~/Library/Caches/loupe/token)" \
+    -H 'X-Loupe-Agent: me' -H 'X-Loupe-Session: walk-1' -d @-
+```
+
+Median of eight replays on the same Mac:
+
+| Drawn | Cores left free | Time | Range | CPU time | Different screens | Missed presses |
+|---|---|---|---|---|---|---|
+| yes | all | 8.1 s | 7.5 to 8.4 s | 47 s | 239 | 1 to 7 |
+| yes | 4 | 17.4 s | 14.2 to 22.1 s | 40 s | 240 | 0 to 7 |
+| `headless` | 4 | 12.0 s | 10.1 to 13.5 s | 27 s | 240 | 0 to 7 |
+
+The clock starts when every simulator has reported its first screen, so launch
+and warm-up are left out, and it stops at the last step.
+[Counting screens](docs/api.md#counting-screens) says what makes one different.
+
+With four cores, these replays took longer than the walks above that chose their
+presses. One possible reason is that a simulator that finishes its list early
+can't take over another's presses. A replay can also lose its place. In one more replay, a press that went missing took 58 others
+with it, so check `missed` before you use a time. The list leaves out Firefox's
+top sites and news stories, which it downloads and which change.
 
 ## Limits
 

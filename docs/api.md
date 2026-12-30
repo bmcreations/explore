@@ -10,6 +10,7 @@ Errors are `{"error": "..."}`.
 | `GET /v1/runs` | The last 20 runs, oldest first. |
 | `GET /v1/runs/{id}` | One run's status. |
 | `GET /v1/runs/{id}/steps?after=<n>` | Steps past number `n`. Waits up to 25 s for one. |
+| `GET /v1/runs/{id}/replay` | What a finished run pressed, as the body of a new run. See [Replaying a run](#replaying-a-run). |
 | `POST /v1/runs/{id}/continue` | `{"step": n}` lets a held step go. |
 | `DELETE /v1/runs/{id}` | Stops a run. |
 
@@ -28,6 +29,7 @@ Errors are `{"error": "..."}`.
 | `headless` | false | With `fast`, also stop drawing the app. Its screen stays black. |
 | `wipe` | false | Empty the app's data before the first launch. |
 | `holdOnNew` | false | Pause on each state seen for the first time. |
+| `replay` | | Press exactly these, one list per simulator, instead of choosing. |
 | `with` | | Other loupe extensions to load in the same launch. |
 
 ## Status
@@ -35,7 +37,7 @@ Errors are `{"error": "..."}`.
 ```json
 {"id": "20260102-150405-a1b2c3", "status": "stopped", "reason": "step budget",
  "package": "com.example.app", "targets": ["sim:<udid>"],
- "steps": 201, "states": 41, "looks": 99, "controllers": 15, "timeouts": 2,
+ "steps": 201, "states": 41, "looks": 99, "controllers": 15, "timeouts": 2, "missed": 0,
  "elapsedMs": 90293, "skipped": [], "boundaries": []}
 ```
 
@@ -45,7 +47,8 @@ Errors are `{"error": "..."}`.
   don't make a new one, except on a screen where no control has an identifier:
   there the controls are known by their labels.
 - `looks` counts distinct screens with text and switch positions included, so it
-  is usually the larger number.
+  is usually the larger number. See [Counting screens](#counting-screens).
+- `missed` counts the entries of a replay whose control wasn't there.
 - `elapsedMs` runs from the moment every simulator is ready to the last step, so
   it leaves out the launch and the warm-up.
 - `skipped` lists each control that was not pressed and why: `app file`, `text`
@@ -68,6 +71,7 @@ Errors are `{"error": "..."}`.
   the same build, so a caller can store them.
 - `new` is set the first time a run sees the state.
 - `gone` means the control changed before the press and nothing was pressed.
+- `missed` means a replay's control wasn't there and nothing was pressed.
 - `timeout` means the screen was still moving after 1.5 s.
 - `boundary` is `prompt` (iOS covered the app), `blocked` (a controller the app
   file names) or `lost` (the app crashed or stopped answering). The control that
@@ -81,3 +85,52 @@ answer. Take your screenshot, then `POST /v1/runs/{id}/continue` with the step's
 number. The answer is `{"same": true}` if the app still showed that state when
 you released it, and `false` if it had moved on and the capture may be of
 something else. A step held for 10 s ends the run.
+
+## Replaying a run
+
+Two walks of one app differ, because each chooses its presses as it goes. To
+time two setups on the same work, record one walk and replay it on both.
+
+`GET /v1/runs/{id}/replay` answers with the body of a new run: the package, the
+options and what each simulator pressed. Add `targets`, one per list, and post it
+to `/v1/runs`. An entry looks like this:
+
+```json
+{"action": "press", "on": "PrivacyViewController",
+ "name": "UISwitch|showPreviews#1", "label": "showPreviews", "at": [340, 212.5]}
+```
+
+- `action` is `press`, `scroll` or `reset`. A reset goes back to the first screen
+  and has no control.
+- `on` is the view controller and `name` the control on it. Explore finds the
+  control by these two. The number after `#` tells apart controls on the screen
+  that would otherwise have the same name.
+- `label`, and `at`, the control's centre in points, are for other tools.
+
+A control that isn't there gets half a second to turn up. Then its entry is a step
+with `missed`, and so is each entry straight after it whose control isn't there
+either, without another wait. One miss can cause many: if the press would have
+opened a screen, everything on that screen is missed too. Compare `missed` and
+`looks` before you compare times.
+
+A replay takes no `steps` or `seed`. The app file, the risky words and
+`switches` apply as in any run, and a control that led to a crash or a blocked
+screen is missed from then on. The request can be up to 32 MiB. A run that relaunched the app, or met a prompt, a
+crash or a blocked screen, can't be replayed and answers 409. Runs are kept in
+memory, so fetch the replay before explore restarts.
+
+## Counting screens
+
+`looks` is the number of different `sig` values among a run's steps. A `sig` is a
+hash, taken once the screen has settled or when the step times out, of:
+
+1. The class name of the view controller on top.
+2. In view order, each view on the screen that has text of its own or is a control
+   or a cell: its class name and text. For a control, also whether it is selected
+   and enabled, and for a switch, whether it is on.
+3. Inside SwiftUI views, each accessibility element on the screen: its label,
+   whether it is selected, and the value of a toggle.
+
+Positions, colours and pictures are not in it, so two screens that differ only in
+those count as one. The same list scrolled to rows with other text is a different
+screen, and so is one with a switch flipped.

@@ -22,10 +22,11 @@ type timings struct {
 	Silent     time.Duration // an app that says nothing for this long is lost
 	Connect    time.Duration // from the launch to the first observation, warm-up aside
 	Dismiss    time.Duration // how long an iOS prompt gets to go away
+	Turnup     time.Duration // how long a replay waits for a control that isn't there
 }
 
 var defaultTimings = timings{Claim: 250 * time.Millisecond, Stale: time.Second, Release: 3 * time.Second, HumanQuiet: 2 * time.Second, Hold: 10 * time.Second,
-	Silent: 15 * time.Second, Connect: 60 * time.Second, Dismiss: 3 * time.Second}
+	Silent: 15 * time.Second, Connect: 60 * time.Second, Dismiss: 3 * time.Second, Turnup: 500 * time.Millisecond}
 
 const (
 	maxRelaunches = 10 // per simulator
@@ -46,6 +47,8 @@ type runRequest struct {
 	Fast     bool     `json:"fast"`      // no animations, keyboard or web pages; can hide bugs
 	Headless bool     `json:"headless"`  // with fast, don't draw the app at all; its screen stays black
 	Wipe     bool     `json:"wipe"`      // empty the app's data before the first launch
+
+	Replay presses `json:"replay"` // press exactly these, one list per simulator
 }
 
 // step is one thing explore did, or a change it saw, and where that led.
@@ -66,6 +69,7 @@ type step struct {
 	Sheet          bool     `json:"sheet,omitempty"`
 	Timeout        bool     `json:"timeout,omitempty"`
 	Gone           bool     `json:"gone,omitempty"`     // the control had changed; nothing was pressed
+	Missed         bool     `json:"missed,omitempty"`   // a replay's control wasn't there
 	Boundary       string   `json:"boundary,omitempty"` // prompt, blocked or lost
 	SettleMs       float64  `json:"settleMs"`
 }
@@ -87,6 +91,7 @@ type runStatus struct {
 	Looks       int       `json:"looks"`  // distinct screens counting text and switch positions
 	Controllers int       `json:"controllers"`
 	Timeouts    int       `json:"timeouts"`
+	Missed      int       `json:"missed"` // replay entries whose control wasn't there
 	ElapsedMs   int64     `json:"elapsedMs"`
 	Skipped     []skipped `json:"skipped"`
 	Boundaries  []step    `json:"boundaries"`
@@ -126,7 +131,11 @@ func newRun(id string, req runRequest, who caller, app *appFile, loupe *loupeCli
 		ctx: ctx, end: end, done: ctx.Done(), begin: make(chan struct{}), changed: make(chan struct{}),
 		brain: newBrain(), skips: map[skipped]bool{}}
 	for i, target := range req.Targets {
-		r.walkers = append(r.walkers, &walker{run: r, target: target, conns: make(chan *agentConn, 1), policy: newPolicy(req.Seed, i)})
+		w := &walker{run: r, target: target, conns: make(chan *agentConn, 1), policy: newPolicy(req.Seed, i)}
+		if req.Replay != nil {
+			w.list = req.Replay[i]
+		}
+		r.walkers = append(r.walkers, w)
 	}
 	return r
 }
@@ -149,6 +158,11 @@ func (q *runRequest) normalize() error {
 			return fmt.Errorf("target %q is named twice", t)
 		}
 		seen[t] = true
+	}
+	if q.Replay != nil {
+		if err := q.checkReplay(); err != nil {
+			return err
+		}
 	}
 	if q.Steps == 0 {
 		q.Steps = 400
@@ -319,6 +333,9 @@ func (r *run) status() runStatus {
 		}
 		if s.Timeout {
 			st.Timeouts++
+		}
+		if s.Missed {
+			st.Missed++
 		}
 	}
 	return st

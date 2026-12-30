@@ -128,7 +128,7 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 	s := newServer(serverConfig{Name: "explore", Token: "tok", Secret: "sec", DataDir: dir, Loupe: lc,
 		Apps: appFiles{dirs: []string{filepath.Join(dir, "apps")}}, Build: func() (string, error) { return "/lib.dylib", nil },
 		Timings: &timings{Claim: 20 * time.Millisecond, Stale: 500 * time.Millisecond, Release: time.Second, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
-			Silent: time.Second, Connect: 2 * time.Second, Dismiss: 50 * time.Millisecond}})
+			Silent: time.Second, Connect: 2 * time.Second, Dismiss: 50 * time.Millisecond, Turnup: 100 * time.Millisecond}})
 	w.srv = httptest.NewServer(s.handler())
 	t.Cleanup(func() {
 		s.mu.Lock()
@@ -216,6 +216,8 @@ func (w *world) runApp(target, token string) {
 			kind := "view"
 			if strings.HasPrefix(n, "sw") {
 				kind = "switch"
+			} else if strings.HasPrefix(n, "scroll") {
+				kind = "scroll"
 			}
 			o.Controls = append(o.Controls, control{Name: n, Kind: kind, Class: "B", ID: n, Label: n})
 		}

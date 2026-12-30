@@ -43,10 +43,15 @@ type walker struct {
 	last       move
 	at         string // state key and controller the last move started from
 	atCtl      string
+	atSig      string
 	joined     bool // counted towards the start
 	prompted   bool // an iOS prompt was already given its chance to go away
 	relaunches int
 	barren     int
+
+	list    []press   // what is left of a replay
+	missing time.Time // since when the list's next control hasn't been there
+	looking bool      // asked for another look because of that
 
 	claimed time.Time // when the claim the run started with was made; set before the loop
 
@@ -251,6 +256,11 @@ func (w *walker) handle(o *observation) (*reply, error) {
 
 	key := o.stateKey()
 	blocked := r.app.blockedController(o)
+	looked := w.looking
+	w.looking = false
+	if looked && key == w.at && o.Sig == w.atSig && blocked == "" {
+		return w.decide(o, "change")
+	}
 	s := step{Target: w.target, Action: w.last.action, Control: w.last.control, From: w.at, FromController: w.atCtl,
 		To: key, Controller: o.Controller, Sig: o.Sig, Alert: o.IsAlert, Sheet: o.Sheet, Timeout: o.Timeout,
 		Gone: o.Result == "gone", SettleMs: o.SettleMs}
@@ -296,7 +306,7 @@ func (w *walker) handle(o *observation) (*reply, error) {
 	if w.last.control != nil {
 		cause = controlKey(w.atCtl, w.last.control.Name)
 	}
-	w.at, w.atCtl = key, o.Controller
+	w.at, w.atCtl, w.atSig = key, o.Controller, o.Sig
 
 	if blocked != "" {
 		return w.leave(o, blocked, was)
@@ -390,7 +400,7 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		// something. This one keeps walking meanwhile, but not while a step is
 		// held: that can take long, and would use up the steps.
 		held := false
-		if len(r.brain.frontier()) == 0 && (o.Remote || !r.brain.offers(o, usable)) && r.issued < r.req.Steps {
+		if r.req.Replay == nil && len(r.brain.frontier()) == 0 && (o.Remote || !r.brain.offers(o, usable)) && r.issued < r.req.Steps {
 			busy := false
 			for _, other := range r.walkers {
 				busy = busy || other.pressing
@@ -414,17 +424,29 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		}
 		r.mu.Lock()
 	}
-	if r.issued >= r.req.Steps {
+	var pick *control
+	fresh, over, why := false, r.issued >= r.req.Steps, "step budget"
+	if r.req.Replay != nil {
+		p, c, look, ok := w.followLocked(o, usable)
+		if look {
+			w.last, w.looking = move{action: "change"}, true
+			r.mu.Unlock()
+			return &reply{Op: "observe"}, nil
+		}
+		pick, over, why = c, !ok, "end of the replay"
+		if p.Action == "reset" {
+			was = "" // the list asks for it, so it is no sign of a dead end
+		}
+	}
+	if over {
 		// The others may still have a step settling.
 		if r.finished++; r.finished == len(r.walkers) {
-			r.stopLocked("step budget")
+			r.stopLocked(why)
 		}
 		r.mu.Unlock()
 		return &reply{Op: "stop"}, nil
 	}
-	var pick *control
-	fresh := false
-	if !o.Remote { // another process's view covers the app
+	if r.req.Replay == nil && !o.Remote { // another process's view covers the app
 		pick, fresh = w.policy.choose(r.brain, o, usable, was == "reset")
 	}
 	if pick == nil && was == "reset" {

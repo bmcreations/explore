@@ -52,6 +52,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /v1/runs/{id}", s.auth(s.withRun(s.getRun)))
 	mux.HandleFunc("DELETE /v1/runs/{id}", s.auth(s.withRun(s.deleteRun)))
 	mux.HandleFunc("GET /v1/runs/{id}/steps", s.auth(s.withRun(s.getSteps)))
+	mux.HandleFunc("GET /v1/runs/{id}/replay", s.auth(s.withRun(s.getReplay)))
 	mux.HandleFunc("POST /v1/runs/{id}/continue", s.auth(s.withRun(s.continueRun)))
 	mux.HandleFunc("POST /launch-spec", s.launchSpec)
 	mux.HandleFunc("GET /agent", s.agent)
@@ -103,7 +104,7 @@ func (s *server) withRun(h func(http.ResponseWriter, *http.Request, *run)) http.
 
 func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 	var req runRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<25)) // room for a replay of 20000 presses with long labels
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
