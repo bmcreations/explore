@@ -21,6 +21,7 @@
 @property uint64_t sig;                // hash of everything visible
 @property BOOL moving, remote, sheet, alertCut;
 @property BOOL unlaid;                 // a view on screen is waiting to be laid out
+@property BOOL read;                   // the controls were read
 @property(copy) NSString *controller, *alert;
 @property(weak) UIViewController *top;
 @property(strong) NSArray<NSString *> *visible;
@@ -32,9 +33,11 @@ void onMain(void (^b)(void));
 
 // Tree.m. Without controls, a tree that is still moving is not read.
 Snap *snapshot(BOOL controls);
+Snap *snapshotIfStill(uint64_t sig);    // with controls, but only on a screen that is still and has this sig
 NSArray<UIWindow *> *appWindows(void);
 Act *stillThere(Snap *shown, Act *a, BOOL numbers);
 void watchKeyboard(void);
+extern BOOL gFastReads;                 // don't ask again what a finger reaches on a screen seen before; screens of other processes are empty
 
 // Touch.m
 BOOL touchReady(NSMutableArray<NSString *> *missing);
@@ -47,6 +50,9 @@ void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing);
 void hooksStarted(void);               // fast mode's clock starts running ahead
 BOOL animationsPending(void);
 void wipeData(NSString *groups);
+
+// Conformances.m
+void indexConformances(void);           // fast mode's, once and before the app's code
 
 // Wire.m. Lines arrive on the main queue; nil means the connection closed.
 void wireOpen(NSString *server, NSString *token, void (^onLine)(NSDictionary *));

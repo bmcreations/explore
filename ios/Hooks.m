@@ -8,6 +8,8 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
+#import <os/log.h>
+#import <os/signpost.h>
 #import <pwd.h>
 
 static BOOL hook(Class c, NSString *name, id block) {
@@ -162,33 +164,62 @@ static void asyncF(dispatch_queue_t q, void *context, dispatch_function_t f) {
     dispatch_async_f(q, context, f);
 }
 
+static BOOL gQuiet; // fast mode, for the functions replaced in every run
+
 // Asking for a file's attributes looks up its owner's name, which reads the
 // Mac's user list from disk each time. The last answer is kept.
 static int userByID(uid_t uid, struct passwd *out, char *buf, size_t size, struct passwd **found) {
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static struct passwd kept;
     static char text[4096];
-    static BOOL have;
+    static size_t used; // of text; 0 before the first answer
+    static BOOL known;  // whether that user exists
+    static uid_t asked;
     os_unfair_lock_lock(&lock);
-    if (!have || kept.pw_uid != uid) {
+    if (!used || asked != uid) {
         struct passwd *p = NULL;
-        have = !getpwuid_r(uid, &kept, text, sizeof text, &p) && p;
+        used = 0, asked = uid;
+        if (!getpwuid_r(uid, &kept, text, sizeof text, &p)) {
+            known = p != NULL, used = known || gQuiet;
+            const char *fields[] = { kept.pw_name, kept.pw_passwd, kept.pw_class, kept.pw_gecos, kept.pw_dir, kept.pw_shell };
+            for (int i = 0; known && i < 6; i++)
+                if (fields[i] >= text && fields[i] < text + sizeof text) used = MAX(used, (size_t)(fields[i] - text) + strlen(fields[i]) + 1);
+        }
     }
-    BOOL ok = have && size >= sizeof text;
-    if (ok) {
-        memcpy(buf, text, sizeof text);
+    BOOL ok = used && size >= used;
+    if (ok && known) {
+        memcpy(buf, text, used);
         *out = kept;
         char **fields[] = { &out->pw_name, &out->pw_passwd, &out->pw_class, &out->pw_gecos, &out->pw_dir, &out->pw_shell };
         for (int i = 0; i < 6; i++)
             if (*fields[i] >= text && *fields[i] < text + sizeof text) *fields[i] = buf + (*fields[i] - text);
-        *found = out;
     }
+    if (ok) *found = known ? out : NULL;
     os_unfair_lock_unlock(&lock);
     return ok ? 0 : getpwuid_r(uid, out, buf, size, found);
 }
 
+// Messages for the system log are written out, sent to the log and read by
+// whoever follows it. In fast mode nothing is logged.
+
+static bool logs(os_log_t log, os_log_type_t type) { return !gQuiet && os_log_type_enabled(log, type); }
+static bool signs(os_log_t log) { return !gQuiet && os_signpost_enabled(log); }
+#define QUIET(name) \
+    static void name##_quiet(void *image, os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size) { \
+        if (!gQuiet) name(image, log, type, format, buf, size); \
+    }
+QUIET(_os_log_impl)
+QUIET(_os_log_debug_impl)
+QUIET(_os_log_error_impl)
+QUIET(_os_log_fault_impl)
+int kdebug_trace(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
+static int trace(uint32_t code, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return gQuiet ? 0 : kdebug_trace(code, a, b, c, d); }
+
 __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *ours, *theirs; } kSwaps[] = {
     { arm, mk_timer_arm }, { armLeeway, mk_timer_arm_leeway }, { asyncF, dispatch_async_f }, { userByID, getpwuid_r },
+    { logs, os_log_type_enabled }, { signs, os_signpost_enabled }, { trace, kdebug_trace }, { _os_log_impl_quiet, _os_log_impl },
+    { _os_log_debug_impl_quiet, _os_log_debug_impl }, { _os_log_error_impl_quiet, _os_log_error_impl },
+    { _os_log_fault_impl_quiet, _os_log_fault_impl },
 };
 
 static void findFrameTimers(void) {
@@ -219,12 +250,61 @@ static void noKeyboard(void) {
     for (NSString *c in @[ @"UIKeyboardSceneDelegate", @"UIPeripheralHost" ])
         for (NSString *s in @[ @"automaticAppearanceEnabled", @"automaticAppearanceReallyEnabled", @"automaticAppearanceEnabledInternal" ])
             hook(NSClassFromString(c), s, ^BOOL(id me) { return NO; });
+    // It never shows, but its keys were still laid out for every text field.
+    hook(NSClassFromString(@"UIKeyboardImpl"), @"updateLayout", ^(id me) {});
+    // Nor does what goes with it have to follow the text field being edited.
+    hook(NSClassFromString(@"UIKeyboardSceneDelegate"), @"_reloadInputViewsForResponder:force:fromBecomeFirstResponder:",
+         ^(id me, id responder, BOOL force, BOOL first) {});
 }
 
-// Web views stay blank and never start a content process. WebKit is left
-// believing the process is still starting.
+// With nothing drawn, pictures are only work: each one a layer is given is
+// copied for the render server, and each one the app draws is painted.
+static size_t blankBytes(void *info, void *to, size_t n) {
+    memset(to, 0, n);
+    return n;
+}
+static void rewindBlank(void *info) {}
+static off_t skipBlank(void *info, off_t n) { return n; }
+static UIImage *blankImage(CGSize size, CGFloat scale) {
+    size_t w = ceil(size.width * scale), h = ceil(size.height * scale);
+    if (!w || !h) return nil;
+    CGDataProviderSequentialCallbacks cb = { 0, blankBytes, skipBlank, rewindBlank, NULL };
+    CGDataProviderRef d = CGDataProviderCreateSequential(NULL, &cb);
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGImageRef i = CGImageCreate(w, h, 8, 32, w * 4, rgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast, d, NULL, false, kCGRenderingIntentDefault);
+    UIImage *image = i ? [UIImage imageWithCGImage:i scale:scale orientation:UIImageOrientationUp] : nil;
+    CGImageRelease(i), CGColorSpaceRelease(rgb), CGDataProviderRelease(d);
+    return image;
+}
+static void noPictures(void) {
+    hook(UIView.class, @"drawViewHierarchyInRect:afterScreenUpdates:", ^BOOL(id me, CGRect r, BOOL after) { return NO; });
+    SEL set = @selector(setContents:);
+    void (*old)(id, SEL, id) = (void *)class_getMethodImplementation(CALayer.class, set);
+    hook(CALayer.class, NSStringFromSelector(set), ^(id me, id contents) { old(me, set, nil); });
+    SEL now = @selector(currentImage);
+    UIImage *(*drawn)(id, SEL) = (void *)class_getMethodImplementation(UIGraphicsImageRendererContext.class, now);
+    hook(UIGraphicsImageRendererContext.class, NSStringFromSelector(now), ^UIImage *(UIGraphicsImageRendererContext *me) {
+        return blankImage(me.format.bounds.size, ((UIGraphicsImageRendererFormat *)me.format).scale) ?: drawn(me, now);
+    });
+}
+
+// The share sheet and the photo picker are drawn by other processes, which the
+// explorer can't see into. They aren't started, so both stay empty.
+static void noOtherProcesses(void) {
+    hook(UIActivityViewController.class, @"_createMainPresenterIfNeeded", ^(id me) {});
+    Class c = NSClassFromString(@"NSExtension");
+    SEL start = NSSelectorFromString(@"_instantiateViewControllerWithInputItems:asAccessory:traitCollection:listenerEndpoint:connectionHandler:");
+    void (*old)(id, SEL, id, BOOL, id, id, id) = [c instancesRespondToSelector:start] ? (void *)class_getMethodImplementation(c, start) : NULL;
+    if (old) hook(c, NSStringFromSelector(start), ^(id me, id items, BOOL accessory, id traits, id endpoint, id done) {
+        BOOL picker = [me respondsToSelector:@selector(identifier)] && [[me identifier] isEqual:@"com.apple.mobileslideshow.photospicker"];
+        if (!picker) old(me, start, items, accessory, traits, endpoint, done); // a picker is left believing it is still starting
+    });
+}
+
+// Web views stay blank and never start a content or a networking process.
+// WebKit is left believing each is still starting.
 static void noWeb(void) {
-    for (NSString *cn in @[ @"BEWebContentProcess", @"BERenderingProcess" ]) {
+    for (NSString *cn in @[ @"BEWebContentProcess", @"BERenderingProcess", @"BENetworkingProcess" ]) {
         Class c = NSClassFromString(cn);
         unsigned n = 0;
         Method *ms = c ? class_copyMethodList(object_getClass(c), &n) : NULL;
@@ -254,6 +334,16 @@ static void noWeb(void) {
     void (^refuse)(Done) = ^(Done d) {
         if (d) dispatch_async(dispatch_get_main_queue(), ^{ d(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorWebViewInvalidated userInfo:nil]); });
     };
+    // Cookies and site data are kept by the networking process: there are none.
+    void (^none)(void (^)(id)) = ^(void (^d)(id)) { if (d) dispatch_async(dispatch_get_main_queue(), ^{ d(@[]); }); };
+    void (^finish)(dispatch_block_t) = ^(dispatch_block_t d) { if (d) dispatch_async(dispatch_get_main_queue(), d); };
+    hook(WKHTTPCookieStore.class, @"getAllCookies:", ^(id me, void (^d)(id)) { none(d); });
+    hook(WKHTTPCookieStore.class, @"setCookie:completionHandler:", ^(id me, id cookie, dispatch_block_t d) { finish(d); });
+    hook(WKHTTPCookieStore.class, @"setCookies:completionHandler:", ^(id me, id cookies, dispatch_block_t d) { finish(d); });
+    hook(WKHTTPCookieStore.class, @"deleteCookie:completionHandler:", ^(id me, id cookie, dispatch_block_t d) { finish(d); });
+    hook(WKWebsiteDataStore.class, @"fetchDataRecordsOfTypes:completionHandler:", ^(id me, id types, void (^d)(id)) { none(d); });
+    hook(WKWebsiteDataStore.class, @"removeDataOfTypes:forDataRecords:completionHandler:", ^(id me, id types, id records, dispatch_block_t d) { finish(d); });
+    hook(WKWebsiteDataStore.class, @"removeDataOfTypes:modifiedSince:completionHandler:", ^(id me, id types, id since, dispatch_block_t d) { finish(d); });
     hook(c, @"evaluateJavaScript:completionHandler:", ^(id me, id js, Done d) { refuse(d); });
     hook(c, @"evaluateJavaScript:inFrame:inContentWorld:completionHandler:", ^(id me, id js, id f, id w, Done d) { refuse(d); });
     hook(c, @"callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:", ^(id me, id js, id a, id f, id w, Done d) { refuse(d); });
@@ -285,6 +375,8 @@ void hookBeforeLaunch(BOOL fast, BOOL headless) {
     gHeadless = headless;
     stayInside();
     if (!fast) return;
+    gQuiet = YES;
+    indexConformances();
     findLayouts();
     noFileClaims();
     noWeb(); // the app may load its first page before anything else runs
@@ -295,8 +387,9 @@ void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing) {
     if (!fast) return;
     hurryFrames(missing);
     noKeyboard();
+    noOtherProcesses();
     [UIView setAnimationsEnabled:NO];
-    if (gHeadless) hook(UIView.class, @"drawViewHierarchyInRect:afterScreenUpdates:", ^BOOL(id me, CGRect r, BOOL after) { return NO; });
+    if (gHeadless) noPictures();
     hurryLayers();
     [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil
                                                 usingBlock:^(NSNotification *n) { hurryLayers(); }];
@@ -321,6 +414,7 @@ void wipeData(NSString *groups) {
         [[[NSUserDefaults alloc] initWithSuiteName:g] removePersistentDomainForName:g];
         [dirs addObject:path];
     }
+    NSString *shaders = [NSHomeDirectory() stringByAppendingPathComponent:[@"Library/Caches/" stringByAppendingString:bid]];
     NSSet *keepFolder = [NSSet setWithObjects:@"Library", @"Caches", @"Application Support", nil];
     for (NSString *dir in dirs)
         for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) {
@@ -330,7 +424,18 @@ void wipeData(NSString *groups) {
                 [fm removeItemAtPath:path error:nil];
                 continue;
             }
-            for (NSString *k in [fm contentsOfDirectoryAtPath:path error:nil])
-                if (![k isEqualToString:@"Preferences"]) [fm removeItemAtPath:[path stringByAppendingPathComponent:k] error:nil];
+            for (NSString *k in [fm contentsOfDirectoryAtPath:path error:nil]) {
+                if ([k isEqualToString:@"Preferences"]) continue;
+                NSString *inside = [path stringByAppendingPathComponent:k];
+                BOOL folder = NO;
+                if (![inside isEqualToString:shaders] || ![fm fileExistsAtPath:inside isDirectory:&folder] || !folder) {
+                    [fm removeItemAtPath:inside error:nil];
+                    continue;
+                }
+                // Among the app's own caches is the system's, of compiled
+                // shaders. It says nothing about the app and is slow to rebuild.
+                for (NSString *c in [fm contentsOfDirectoryAtPath:inside error:nil])
+                    if (![c hasPrefix:@"com.apple.metal"]) [fm removeItemAtPath:[inside stringByAppendingPathComponent:c] error:nil];
+            }
         }
 }

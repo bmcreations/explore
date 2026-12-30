@@ -108,32 +108,48 @@ notifications are answered "no" inside the app, and changing the app icon does
 nothing. Other iOS prompts are declined through loupe, and only while iOS itself
 is in front, so a button in your app that reads like a prompt's is left alone.
 
-`"fast": true` changes more. Animations finish at once, frames start without
-waiting for the 60 Hz display, the keyboard never appears, web pages stay blank,
-content blocking rules fail to compile and system logging is off. A coordinated
-read or write of one file is granted at once, unless it is a read for uploading
-or the app watches its own files. SwiftUI compares view values by their bytes. It covers more screens per minute, and it
-can hide bugs that live in animation, keyboard layout, web content or file
-coordination. Use the default to look for bugs and fast mode to map an app.
+`"fast": true` changes more:
+
+- Animations finish at once and frames start without waiting for the 60 Hz
+  display.
+- The keyboard never appears, and its layout is not computed.
+- Web pages stay blank. WebKit's content, rendering and networking processes
+  never start. The web views' cookie store and site data read as empty, and
+  setting or clearing them reports success and does nothing. Scripts the app
+  runs in a page fail, and content blocking rules fail to compile.
+- The share sheet and the photo picker open empty.
+- System logging is off.
+- A coordinated read or write of one file is granted at once, unless it is a
+  read for uploading or the app watches its own files.
+- SwiftUI compares view values by their bytes, and a Swift conformance lookup
+  that is certain to fail is answered from an index.
+- On a screen the walk has seen before, it remembers which controls a finger can
+  reach. It still checks the control it is about to press.
+
+It covers more screens per minute, and it can hide bugs that live in animation,
+keyboard layout, web content, sharing or file coordination. Use the default to
+look for bugs and fast mode to map an app.
 
 `"headless": true`, with `fast`, also stops the app's windows from being drawn
 once the warm-up is over. The simulator's screen is black from then on, and so is
-a screenshot of it. A picture the app takes of a view with
-`drawViewHierarchy(in:afterScreenUpdates:)` comes out empty. Touches, layout and
-the steps feed work as before.
+a screenshot of it. Pictures the app draws with `UIGraphicsImageRenderer`, or
+takes of a view, come out empty. Touches, layout and the steps feed work as
+before.
 
-On an 18-core M5 Pro, median of eight runs of 376 steps through Firefox:
+On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox:
 
-| Simulators | Drawn | Time | CPU time | Cores in use, on average |
-|---|---|---|---|---|
-| 4 | yes | 9.2 s | 69 s | 7.7 |
-| 4 | `headless` | 8.0 s | 53 s | 6.6 |
-| 3 | `headless` | 8.7 s | 41 s | 4.8 |
-| 2 | `headless` | 12.7 s | 42 s | 3.2 |
+| Simulators | Drawn | Cores left free | Time | Range | CPU time | Cores used, on average |
+|---|---|---|---|---|---|---|
+| 4 | yes | all | 6.7 s | 6.1 to 7.7 s | 42 s | 6.5 |
+| 4 | `headless` | all | 5.8 s | 5.6 to 7.2 s | 26 s | 4.4 |
+| 3 | `headless` | all | 7.3 s | 6.9 to 9.5 s | 24 s | 3.3 |
+| 2 | `headless` | all | 11.0 s | 9.8 to 12.5 s | 24 s | 2.2 |
+| 4 | `headless` | 4 | 8.7 s | 7.7 to 11.5 s | 26 s | 3.0 |
+| 3 | `headless` | 4 | 9.2 s | 8.4 to 11.1 s | 25 s | 2.6 |
 
-CPU time covers everything running in the simulators, loupe and explore. The Mac
-had other work to do, and was not held to that many cores: with only four, expect
-a run to take longer.
+CPU time covers everything running in the simulators, loupe and explore. For the
+last two rows, 14 high-priority threads kept 14 of the 18 cores busy. The other
+four were for the whole Mac, whose other work took about one of them.
 
 ## Limits
 
@@ -144,8 +160,7 @@ a run to take longer.
 - A screen counts as settled when it has not changed for 10 ms, or 4 ms in fast
   mode. If a view on it is waiting to be laid out, that is 30 ms. What the app
   does later, such as showing a result from the network, can be missed. In four
-  fast walks of Firefox, 2.3% of 1,520 screens changed again soon after that
-  point.
+  fast walks of Firefox, 2.7% of 1,520 screens looked different a second later.
 - A control that takes longer than 1.5 s to settle is reported with `timeout`
   and the walk goes on.
 - A prompt that closes by itself just as explore declines it leaves that tap to
@@ -157,7 +172,8 @@ a run to take longer.
   left to press, the walk looks for it five times where it was, or up to 30 times
   if that part of the screen is scrolled away, and then stops going back for it.
   It still presses the control if it comes into view.
-- `wipe` empties the app's containers. The keychain survives it.
+- `wipe` empties the app's containers, except for the shaders iOS compiled for
+  the app. The keychain survives it.
 - Two runs with the same seed can differ, since the app's own timing decides
   part of the path.
 

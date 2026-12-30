@@ -13,6 +13,35 @@ static uint64_t mix(uint64_t h, NSString *s) {
 }
 static uint64_t mixInt(uint64_t h, uint64_t n) { return (h ^ n) * kPrime; }
 
+// What a view's class says about it. A walk visits every view many times a
+// second, and asking a class its name and ancestors took longer than the rest.
+typedef struct {
+    __unsafe_unretained NSString *name;
+    BOOL label, button, field, control, toggle, cell, scroll, text, web, inert, alertButton, hosting, remote;
+} Kind;
+static const Kind *kindOf(UIView *v) {
+    static CFMutableDictionaryRef kinds;
+    if (!kinds) kinds = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    Class c = v.class;
+    const Kind *known = CFDictionaryGetValue(kinds, (__bridge const void *)c);
+    if (known) return known;
+    NSString *n = NSStringFromClass(c);
+    Kind *k = calloc(1, sizeof *k);
+    k->name = (__bridge NSString *)CFBridgingRetain(n);
+    k->label = [c isSubclassOfClass:UILabel.class], k->button = [c isSubclassOfClass:UIButton.class];
+    k->field = [c isSubclassOfClass:UITextField.class], k->control = [c isSubclassOfClass:UIControl.class];
+    k->toggle = [c isSubclassOfClass:UISwitch.class], k->web = [c isSubclassOfClass:WKWebView.class];
+    k->cell = [c isSubclassOfClass:UITableViewCell.class] || [c isSubclassOfClass:UICollectionViewCell.class];
+    k->scroll = [c isSubclassOfClass:UIScrollView.class], k->text = [c isSubclassOfClass:UITextView.class];
+    k->inert = [n containsString:@"TitleControl"] || [n containsString:@"HeaderFooter"] || [c isSubclassOfClass:UIPageControl.class] ||
+               [c isSubclassOfClass:UISlider.class];
+    k->alertButton = [n containsString:@"InterfaceActionCustomViewRepresentation"] || [n isEqualToString:@"_UIInterfaceActionRepresentationView"];
+    k->hosting = [n containsString:@"HostingView"];
+    k->remote = [n containsString:@"RemoteView"] || [n hasPrefix:@"_UISceneHosting"] || [n hasPrefix:@"_UISceneLayerHost"];
+    CFDictionarySetValue(kinds, (__bridge const void *)c, k);
+    return k;
+}
+
 static CGRect gKeyboard; // on screen, or empty
 void watchKeyboard(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:nil
@@ -55,25 +84,64 @@ static UIView *fingerHit(CGPoint p, UIWindow *w) {
     return nil;
 }
 
+// What a finger reaches is the slow question, and a walk keeps coming back to
+// the same screens. In fast mode the answers for a screen laid out exactly like
+// one read before are taken from then, as long as the same questions come in
+// the same order. Every so often they are asked again, and the control that
+// gets pressed always is (stillThere).
+typedef enum { kNo, kYes, kAsk } Reach;
+typedef struct { uint64_t about; Reach reach; } Answer;
+@interface Answers : NSObject
+@property(strong) NSData *all; // Answer after Answer
+@property int uses;
+@end
+@implementation Answers
+@end
+static const int kMostUses = 8;
+BOOL gFastReads;
+static NSMutableDictionary<NSNumber *, Answers *> *gReach; // by what the screen looks like
+static NSData *gThen;                                      // the answers in use, or nil
+static NSMutableData *gAnswers;                            // the ones given this time, or nil
+static uint64_t mixRect(uint64_t h, CGRect r);
+static uint64_t about(UIView *v, CGRect r) { return mixRect(mixInt(kSeed, (uintptr_t)kindOf(v)), r); }
+static Reach recall(uint64_t about) {
+    NSUInteger i = gAnswers.length / sizeof(Answer);
+    if (i < gThen.length / sizeof(Answer)) {
+        Answer a = ((const Answer *)gThen.bytes)[i];
+        if (a.about == about) return a.reach;
+    }
+    gThen = nil; // not the same questions after all: ask the rest
+    return kAsk;
+}
+static void answer(uint64_t about, Reach r) {
+    Answer a = { about, r };
+    [gAnswers appendBytes:&a length:sizeof a];
+}
+
 // A scroll view counts when a finger somewhere in its visible part would drag it.
 static BOOL scrollReachable(UIView *v, UIWindow *w) {
     CGRect r = CGRectIntersection([v convertRect:v.bounds toView:nil], w.bounds);
     if (CGRectIsNull(r)) return NO;
-    for (int i = 1; i <= 3; i++) {
+    uint64_t q = about(v, r);
+    Reach known = recall(q);
+    for (int i = 1; i <= 3 && known == kAsk; i++) {
         UIView *h = fingerHit(CGPointMake(CGRectGetMidX(r), r.origin.y + r.size.height * i / 4), w);
-        if (h && [h isDescendantOfView:v]) return YES;
+        if (h && [h isDescendantOfView:v]) known = kYes;
     }
-    return NO;
+    if (known == kAsk) known = kNo;
+    answer(q, known);
+    return known == kYes;
 }
 
 static NSString *ownText(UIView *v) {
-    if ([v isKindOfClass:UILabel.class]) return ((UILabel *)v).text;
-    if ([v isKindOfClass:UIButton.class]) return ((UIButton *)v).currentTitle ?: v.accessibilityIdentifier;
-    if ([v isKindOfClass:UITextField.class]) return ((UITextField *)v).placeholder;
+    const Kind *k = kindOf(v);
+    if (k->label) return ((UILabel *)v).text;
+    if (k->button) return ((UIButton *)v).currentTitle ?: v.accessibilityIdentifier;
+    if (k->field) return ((UITextField *)v).placeholder;
     return v.accessibilityIdentifier;
 }
 static NSString *firstText(UIView *v, int depth) {
-    if ([v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) return ((UILabel *)v).text;
+    if (kindOf(v)->label && ((UILabel *)v).text.length) return ((UILabel *)v).text;
     if (depth > 8) return nil;
     for (UIView *s in v.subviews) {
         NSString *t = firstText(s, depth + 1);
@@ -102,11 +170,12 @@ static void hear(UIView *v, int depth, Said *to) {
         to->cut = YES;
         return;
     }
-    say(to->classes, NSStringFromClass(v.class));
+    const Kind *k = kindOf(v);
+    say(to->classes, k->name);
     say(to->texts, v.accessibilityLabel);
-    if ([v isKindOfClass:UILabel.class]) say(to->texts, ((UILabel *)v).text);
-    if ([v isKindOfClass:UIButton.class]) say(to->texts, ((UIButton *)v).currentTitle);
-    if ([v isKindOfClass:UITextField.class]) say(to->texts, ((UITextField *)v).placeholder);
+    if (k->label) say(to->texts, ((UILabel *)v).text);
+    if (k->button) say(to->texts, ((UIButton *)v).currentTitle);
+    if (k->field) say(to->texts, ((UITextField *)v).placeholder);
     say(to->ids, v.accessibilityIdentifier);
     for (UIView *s in v.subviews) hear(s, depth + 1, to);
 }
@@ -117,7 +186,7 @@ static NSString *upTo(NSString *s, NSUInteger most, BOOL *cut) {
 }
 
 static UISwitch *switchIn(UIView *v, int depth) {
-    if ([v isKindOfClass:UISwitch.class]) return (UISwitch *)v;
+    if (kindOf(v)->toggle) return (UISwitch *)v;
     if (depth > 6) return nil;
     for (UIView *c in v.subviews) {
         UISwitch *s = switchIn(c, depth + 1);
@@ -125,28 +194,22 @@ static UISwitch *switchIn(UIView *v, int depth) {
     }
     return nil;
 }
-static BOOL isCell(UIView *v) { return [v isKindOfClass:UITableViewCell.class] || [v isKindOfClass:UICollectionViewCell.class]; }
-static BOOL inert(UIView *v, NSString *cls) {
-    return [cls containsString:@"TitleControl"] || [cls containsString:@"HeaderFooter"] ||
-           ([v isKindOfClass:UITextView.class] && !((UITextView *)v).editable) ||
-           [v isKindOfClass:UIPageControl.class] || [v isKindOfClass:UISlider.class] ||
-           (isCell(v) && switchIn(v, 0)); // the switch itself is the control
+static BOOL isCell(UIView *v) { return kindOf(v)->cell; }
+static BOOL inert(UIView *v) {
+    const Kind *k = kindOf(v);
+    return k->inert || (k->text && !((UITextView *)v).editable) || (k->cell && switchIn(v, 0)); // the switch itself is the control
 }
 static BOOL hasTap(UIView *v) {
     for (UIGestureRecognizer *g in v.gestureRecognizers)
         if (g.enabled && g.class == UITapGestureRecognizer.class) return YES;
     return NO;
 }
-static BOOL isAlertButton(NSString *cls) {
-    return [cls containsString:@"InterfaceActionCustomViewRepresentation"] || [cls isEqualToString:@"_UIInterfaceActionRepresentationView"];
-}
-
 static BOOL related(UIView *a, UIView *b) { return a && b && ([a isDescendantOfView:b] || [b isDescendantOfView:a]); }
 
 // The control a touch landing on h goes to: the first one from h up to top.
 static UIView *taker(UIView *h, UIView *top) {
     for (UIView *u = h; u; u = u.superview)
-        if (u == top || [u isKindOfClass:UIControl.class] || isCell(u) || hasTap(u)) return u;
+        if (u == top || kindOf(u)->control || isCell(u) || hasTap(u)) return u;
     return nil;
 }
 
@@ -156,23 +219,37 @@ static BOOL reachable(UIView *v, UIWindow *w, CGPoint *at) {
     CGRect r = CGRectIntersection([v convertRect:v.bounds toView:nil], w.bounds);
     if (CGRectIsNull(r) || r.size.width < 8 || r.size.height < 8) return NO;
     CGPoint p = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
-    UIView *h = fingerHit(p, w);
-    // An alert's buttons are pressed through a recogniser on the view around them.
-    BOOL loosely = [v isKindOfClass:UISwitch.class] || isAlertButton(NSStringFromClass(v.class));
-    if (loosely ? !related(h, v) : !h || taker(h, v) != v) return NO;
+    uint64_t q = about(v, r);
+    Reach known = recall(q);
+    if (known == kAsk) {
+        UIView *h = fingerHit(p, w);
+        // An alert's buttons are pressed through a recogniser on the view around them.
+        BOOL loosely = kindOf(v)->toggle || kindOf(v)->alertButton;
+        known = (loosely ? !related(h, v) : !h || taker(h, v) != v) ? kNo : kYes;
+    }
+    answer(q, known);
     *at = p;
-    return YES;
+    return known == kYes;
 }
 
 static CGRect elementFrame(id e, UIWindow *w) { return [w convertRect:[e accessibilityFrame] fromCoordinateSpace:w.screen.coordinateSpace]; }
 static BOOL elementReachable(CGRect f, UIView *host, UIWindow *w, CGPoint *at, UIView **by) {
     CGPoint p = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
     if (!CGRectContainsPoint(w.bounds, p)) return NO;
-    UIView *h = fingerHit(p, w);
-    if (!related(h, host)) return NO;
     *at = p;
-    *by = [h isDescendantOfView:host] ? taker(h, host) : host;
-    return YES;
+    *by = host;
+    uint64_t q = about(host, f);
+    Reach known = recall(q);
+    if (known == kAsk) {
+        UIView *h = fingerHit(p, w);
+        if (!related(h, host)) known = kNo;
+        else if ([h isDescendantOfView:host]) *by = taker(h, host);
+        // Another view takes the touch: which one has to be asked each time.
+        answer(q, known == kNo ? kNo : *by == host ? kYes : kAsk);
+        return known != kNo;
+    }
+    answer(q, known);
+    return known == kYes;
 }
 
 static BOOL animates(CALayer *l) {
@@ -228,7 +305,7 @@ static UIViewController *looseOwner(UIView *v) {
 // short and once per view.
 static BOOL staleBack(UIView *v) {
     static NSMapTable<UIView *, NSNumber *> *since;
-    if (![v isKindOfClass:UIControl.class] || ![v.accessibilityIdentifier isEqualToString:@"BackButton"]) return NO;
+    if (!kindOf(v)->control || ![v.accessibilityIdentifier isEqualToString:@"BackButton"]) return NO;
     UIView *u = v.superview;
     while (u && ![u isKindOfClass:UINavigationBar.class]) u = u.superview;
     UINavigationBar *bar = (UINavigationBar *)u;
@@ -242,16 +319,23 @@ typedef struct {
     __unsafe_unretained UIWindow *window;
     __unsafe_unretained NSMutableOrderedSet *loose; // controllers of views left behind
     __unsafe_unretained NSMutableArray *views, *elements, *scrolls;
-    uint64_t sig;
-    BOOL moving, remote, unlaid;
+    uint64_t sig, place; // place is where everything is, kept only when placing
+    BOOL placing, moving, remote, unlaid;
 } Walk;
+static uint64_t mixRect(uint64_t h, CGRect r) {
+    const CGFloat f[4] = { r.origin.x, r.origin.y, r.size.width, r.size.height };
+    for (int i = 0; i < 4; i++) h = mixInt(h, (uint64_t)(int64_t)llround(f[i] * 8));
+    return h;
+}
 
 static void walkElements(id e, UIView *host, Walk *k, int depth) {
     if (depth > 24 || k->elements.count > 1000) return;
     if ([e isKindOfClass:UIView.class] && depth > 0) return; // walked as a view
     if ([e isAccessibilityElement]) {
-        if (!CGRectIntersectsRect(elementFrame(e, k->window), k->window.bounds)) return;
+        CGRect f = elementFrame(e, k->window);
+        if (!CGRectIntersectsRect(f, k->window.bounds)) return;
         UIAccessibilityTraits t = [e accessibilityTraits];
+        if (k->placing) k->place = mixInt(mixRect(k->place, f), t);
         k->sig = mix(k->sig, [e accessibilityLabel]);
         if (t & UIAccessibilityTraitToggleButton) k->sig = mix(k->sig, [[e accessibilityValue] description]);
         k->sig = mixInt(k->sig, (t & UIAccessibilityTraitSelected) != 0);
@@ -271,7 +355,9 @@ static void walkElements(id e, UIView *host, Walk *k, int depth) {
 
 static void walk(UIView *v, Walk *k) {
     if (v.hidden || v.alpha < 0.01) return;
-    BOOL on = CGRectIntersectsRect([v convertRect:v.bounds toView:nil], k->window.bounds);
+    CGRect at = [v convertRect:v.bounds toView:nil];
+    BOOL on = CGRectIntersectsRect(at, k->window.bounds);
+    if (k->placing) k->place = mixInt(mixInt(mixRect(k->place, at), (uintptr_t)v.class), v.userInteractionEnabled + 2 * v.clipsToBounds);
     if (!on && v.clipsToBounds) return;
     if (animates(v.layer) || staleBack(v)) k->moving = YES;
     if (v.layer.needsLayout) k->unlaid = YES;
@@ -280,26 +366,27 @@ static void walk(UIView *v, Walk *k) {
         [k->loose addObject:NSStringFromClass(owner.class)];
         if (leaving((UIViewController *)owner)) k->moving = YES;
     }
-    NSString *cls = NSStringFromClass(v.class);
-    if ([cls containsString:@"RemoteView"] || [cls hasPrefix:@"_UISceneHosting"] || [cls hasPrefix:@"_UISceneLayerHost"]) k->remote = YES;
+    const Kind *kind = kindOf(v);
+    if (kind->remote) k->remote = YES;
     if (on) {
         NSString *t = ownText(v);
-        UIControl *ctl = [v isKindOfClass:UIControl.class] ? (UIControl *)v : nil;
-        if (t.length || ctl || isCell(v)) {
-            k->sig = mix(mix(k->sig, cls), t);
+        UIControl *ctl = kind->control ? (UIControl *)v : nil;
+        if (t.length || ctl || kind->cell) {
+            k->sig = mix(mix(k->sig, kind->name), t);
             if (ctl) k->sig = mixInt(k->sig, ctl.selected * 3 + ctl.enabled * 5);
-            if ([v isKindOfClass:UISwitch.class]) k->sig = mixInt(k->sig, ((UISwitch *)v).on ? 11 : 13);
+            if (kind->toggle) k->sig = mixInt(k->sig, ((UISwitch *)v).on ? 11 : 13);
         }
-        if ((ctl.enabled || isCell(v) || hasTap(v) || isAlertButton(cls)) && v.userInteractionEnabled && !inert(v, cls)) [k->views addObject:v];
-        if ([cls containsString:@"HostingView"]) walkElements(v, v, k, 0);
-        if ([v isKindOfClass:UIScrollView.class] && ![v isKindOfClass:UITextView.class] && ((UIScrollView *)v).scrollEnabled) {
+        if ((ctl.enabled || kind->cell || kind->alertButton || hasTap(v)) && v.userInteractionEnabled && !inert(v)) [k->views addObject:v];
+        if (kind->hosting) walkElements(v, v, k, 0);
+        if (kind->scroll && !kind->text && ((UIScrollView *)v).scrollEnabled) {
             UIScrollView *s = (UIScrollView *)v;
             CGFloat end = s.contentSize.height + s.adjustedContentInset.bottom - s.bounds.size.height;
             if (end - s.contentOffset.y > 40 && s.bounds.size.height > 200) [k->scrolls addObject:s];
         }
     }
-    if ([v isKindOfClass:WKWebView.class]) return;
+    if (kind->web) return;
     for (UIView *c in v.subviews) walk(c, k);
+    if (k->placing) k->place = mixInt(k->place, 1); // up again
 }
 
 static UIViewController *topController(void) {
@@ -370,30 +457,49 @@ static void judge(Act *a, NSArray<UIView *> *views, NSArray *elements) {
 }
 
 // Asking what a finger would land on is the slow part, most of all in SwiftUI.
-// With only, it is asked for that control and no other is read.
-static Snap *readTree(BOOL controls, Act *only) {
+// With only, it is asked for that control and no other is read. With remember,
+// the answers may be an earlier look's. The controls are left out when the
+// screen isn't the one still names; 0 is any screen.
+static Snap *readTree(BOOL controls, Act *only, uint64_t still, BOOL remember) {
     Snap *s = [Snap new];
     s.acts = [NSMutableArray array];
     s.top = topController();
     s.controller = NSStringFromClass(s.top.class) ?: @"";
     s.moving = controllersMoving(s.top) || animationsPending();
-    if (s.moving && !controls) return s;
+    // Drawn by another process, even where fast mode never starts it: having
+    // nothing to press here doesn't mean the screen is still to come.
+    s.remote = gFastReads && ([s.top isKindOfClass:UIActivityViewController.class] || [s.top isKindOfClass:NSClassFromString(@"PHPickerViewController")]);
+    if (s.moving && (!controls || still)) return s;
 
-    gFront = controls ? frontToBack() : nil;
     uint64_t sig = mix(kSeed, s.controller);
     NSMutableArray *scrolls = [NSMutableArray array];
     NSMutableOrderedSet *loose = [NSMutableOrderedSet orderedSet];
     // Numbered across windows, so a name is unique in the observation.
     NSCountedSet *seen = [NSCountedSet set];
-    for (UIWindow *w in appWindows()) {
+    NSArray<UIWindow *> *windows = appWindows();
+    NSMutableArray<NSArray *> *found = [NSMutableArray array];
+    BOOL placing = gFastReads && controls && remember;
+    uint64_t place = mixRect(kSeed, gKeyboard);
+    for (UIWindow *w in windows) {
         NSMutableArray *views = [NSMutableArray array], *elements = [NSMutableArray array];
-        Walk k = {w, loose, views, elements, scrolls, sig, NO, NO, NO};
+        Walk k = { .window = w, .loose = loose, .views = views, .elements = elements, .scrolls = scrolls, .sig = sig, .place = place, .placing = placing };
         walk(w, &k);
-        sig = k.sig;
+        sig = k.sig, place = mixInt(k.place, (uint64_t)w.windowLevel);
         s.moving |= k.moving;
         s.unlaid |= k.unlaid;
         s.remote |= k.remote;
-        if (!controls) continue;
+        [found addObject:@[ views, elements ]];
+    }
+    s.sig = sig;
+    if (!controls || (still && (s.moving || sig != still))) return s;
+
+    gFront = frontToBack();
+    NSNumber *looksLike = placing ? @(mixInt(place, sig)) : nil;
+    Answers *before = looksLike ? gReach[looksLike] : nil;
+    gThen = before && before.uses++ < kMostUses ? before.all : nil, gAnswers = looksLike ? [NSMutableData data] : nil;
+    for (NSUInteger i = 0; i < windows.count; i++) {
+        UIWindow *w = windows[i];
+        NSArray *views = found[i][0], *elements = found[i][1];
         for (UIView *v in views) {
             CGPoint p;
             if (only && v != only.view) continue;
@@ -450,9 +556,6 @@ static Snap *readTree(BOOL controls, Act *only) {
             [s.acts addObject:a];
         }
     }
-    s.sig = sig;
-    if (!controls) return s;
-
     for (UIScrollView *v in scrolls) {
         if ((only && v != only.view) || !scrollReachable(v, v.window)) continue;
         Act *a = [Act new];
@@ -464,7 +567,16 @@ static Snap *readTree(BOOL controls, Act *only) {
         a.name = numbered(seen, @"SCROLL", [NSString stringWithFormat:@"%@ p%d", a.cls, page]);
         [s.acts addObject:a];
     }
-    gFront = nil;
+    gFront = nil, s.read = YES;
+    // Nothing to press, or something still on its way, may change with no view moving.
+    if (gAnswers && !gThen && s.acts.count && !s.moving && !s.unlaid) {
+        if (!gReach) gReach = [NSMutableDictionary dictionary];
+        Answers *now = [Answers new];
+        now.all = gAnswers;
+        now.uses = before.uses > kMostUses ? 0 : before.uses; // some may still be the old ones
+        gReach[looksLike] = now;
+    }
+    gThen = nil, gAnswers = nil;
     NSMutableOrderedSet *names = [NSMutableOrderedSet orderedSet];
     NSMutableArray<UIAlertController *> *alerts = [NSMutableArray array];
     for (UIWindow *w in appWindows()) collectVisible(w.rootViewController, names, alerts);
@@ -484,7 +596,8 @@ static Snap *readTree(BOOL controls, Act *only) {
     return s;
 }
 
-Snap *snapshot(BOOL controls) { return readTree(controls, nil); }
+Snap *snapshot(BOOL controls) { return readTree(controls, nil, 0, YES); }
+Snap *snapshotIfStill(uint64_t sig) { return readTree(YES, nil, sig, YES); }
 
 static BOOL same(NSObject *a, NSObject *b) { return a == b || [a isEqual:b]; }
 
@@ -497,8 +610,8 @@ static NSString *unnumbered(NSString *name) { return [name substringToIndex:[nam
 //
 // Reading the one control leaves its number unknown. With numbers set, because
 // the app file may forbid one, everything is read and the number has to match.
-Act *stillThere(Snap *shown, Act *a, BOOL numbers) {
-    Snap *s = readTree(YES, numbers ? nil : a);
+static Act *foundAgain(Snap *shown, Act *a, BOOL numbers) {
+    Snap *s = readTree(YES, numbers ? nil : a, 0, NO);
     if (!s.top || s.top != shown.top || s.remote != shown.remote || !same(s.alert, shown.alert) || s.alertCut != shown.alertCut || !same(s.visible, shown.visible)) return nil;
     for (Act *b in s.acts) {
         if (numbers ? ![b.name isEqualToString:a.name] : ![unnumbered(b.name) isEqualToString:unnumbered(a.name)]) continue;
@@ -510,4 +623,9 @@ Act *stillThere(Snap *shown, Act *a, BOOL numbers) {
         return loose && leaving(loose) ? nil : b;
     }
     return nil;
+}
+Act *stillThere(Snap *shown, Act *a, BOOL numbers) {
+    Act *b = foundAgain(shown, a, numbers);
+    if (!b) [gReach removeAllObjects]; // it may have been remembered wrongly
+    return b;
 }

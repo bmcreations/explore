@@ -9,12 +9,13 @@ static const double kQuietMs = 10;      // unchanged for this long, over two loo
 static const double kFastQuietMs = 4;   // in fast mode, where a frame doesn't wait for the display
 static const double kUnlaidMs = 30;     // and this long when a layout is due: a push may start in it
 static const double kLookShare = 4;     // the app gets this many times what the last look took,
+static const double kFastLookShare = 8; // or this many in fast mode,
 static const double kLookGapMs = 10;    // up to this
 static const double kGiveUpMs = 1500;   // report a screen that never holds still
 static const double kFirstMs = 20000;   // longer for the first screen to appear
 static const double kInactiveMs = 300;  // another process covers the app
 
-static BOOL gFast, gWaiting, gDone, gFirst = YES;
+static BOOL gFast, gWaiting, gDone, gFirst = YES, gUnlaid;
 static NSString *gResult = @"ok";
 static NSArray *gProblems;
 static Snap *gShown;                    // the last one reported
@@ -69,23 +70,27 @@ static void look(void) {
         return;
     }
     if (gInactiveSince) startWaiting(); // it came back: settle from here
-    double early = gLooked + MIN(kLookGapMs, gLookTook * kLookShare) - t;
+    double early = gLooked + MIN(kLookGapMs, gLookTook * (gFast ? kFastLookShare : kLookShare)) - t;
     if (early > 0) {
         lookAgain(early);
         return;
     }
-    Snap *s = snapshot(NO);
-    gLooked = nowMs(), gLookTook = gLooked - t;
+    // The look that may be the last one reads the controls as well.
+    int looks = gFast ? 1 : 2;
+    BOOL last = gLast && gStable + 1 >= looks && t - gChanged >= (gUnlaid ? kUnlaidMs : gFast ? kFastQuietMs : kQuietMs);
+    Snap *s = last ? snapshotIfStill(gLast) : snapshot(NO);
+    gLooked = nowMs(), gUnlaid = s.unlaid;
+    if (!s.read) gLookTook = gLooked - t;
     if (s.moving || s.sig != gLast) gLast = s.moving ? 0 : s.sig, gChanged = t, gStable = 0;
     else gStable++;
     BOOL timeout = t - gActed > (gFirst ? kFirstMs : kGiveUpMs);
-    if (!timeout && (gStable < 2 || t - gChanged < (s.unlaid ? kUnlaidMs : gFast ? kFastQuietMs : kQuietMs))) {
+    if (!timeout && (gStable < looks || !s.read || (s.unlaid && t - gChanged < kUnlaidMs))) {
         lookAgain(1);
         return;
     }
-    s = snapshot(YES);
+    if (!s.read) s = snapshot(YES);
     Snap *after = snapshot(NO); // reading the controls can set off a layout or an animation
-    if (!timeout && (s.moving || s.sig != gLast || after.moving || after.sig != gLast)) {
+    if (!timeout && (after.moving || after.sig != gLast)) {
         gLast = 0, gStable = 0, gChanged = nowMs();
         lookAgain(1);
         return;
@@ -144,6 +149,7 @@ static void begin(NSString *server, NSString *token) {
     CFRunLoopAddObserver(CFRunLoopGetMain(), o, kCFRunLoopCommonModes);
     if (missing.count) report([Snap new], NO, NO);
     else startWaiting();
+    gFastReads = gFast;
     if (gFast) hooksStarted();
 }
 
