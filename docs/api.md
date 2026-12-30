@@ -114,11 +114,11 @@ If something is presented over the entry's screen, such as a tip that appeared
 late, the replay closes it first. A control that changes just before its press is
 tried up to three times.
 
-A control that isn't there gets half a second to turn up. Then its entry is a step
-with `missed`, and so is each entry straight after it whose control isn't there
-either, without another wait. One miss can cause many: if the press would have
-opened a screen, everything on that screen is missed too. Compare `missed` and
-`looks` before you compare times.
+A control that isn't there gets half a second to turn up, or a quarter of a second
+in fast mode. Then its entry is a step with `missed`, and so is each entry
+straight after it whose control isn't there either, without another wait. One
+miss can cause many: if the press would have opened a screen, everything on that
+screen is missed too. Compare `missed` and `looks` before you compare times.
 
 A replay takes no `steps` or `seed`. The app file, the risky words and
 `switches` apply as in any run, and a control that led to a crash or a blocked

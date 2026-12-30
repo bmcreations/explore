@@ -1,6 +1,7 @@
 // Reading the live view tree: what is visible, whether it is still moving, and
 // which controls a finger could reach.
 #import "Explore.h"
+#import <objc/runtime.h>
 #import <WebKit/WebKit.h>
 
 @implementation Act @end
@@ -268,9 +269,12 @@ static BOOL animates(CALayer *l) {
 // the old screen's views stay for a moment under the new top controller, and
 // must not be pressed as if they were its own. Some apps also add a
 // controller's view without adding the controller, and those views stay for
-// good, so the wait is short and once per class.
+// good, so the wait is short and once per class. UIKit does it too, with the
+// private controller of the cursor's accessory among others: one of those that
+// was never seen in the hierarchy isn't leaving it.
 static const double kLooseMs = 300;
 static NSMutableSet<NSString *> *gLooseClasses;
+static NSHashTable<UIViewController *> *gAttached; // those seen in the hierarchy
 // Where the chain up from the top controller ends. Usually that is the window's
 // root, but a presented controller doesn't always name who presented it.
 static __weak UIViewController *gTopRoot;
@@ -282,7 +286,11 @@ static BOOL attached(UIViewController *v) {
     }
     return NO;
 }
+static BOOL uikitsOwn(Class c) {
+    return class_getName(c)[0] == '_' && class_getImageName(c) == class_getImageName(UIView.class);
+}
 static BOOL leaving(UIViewController *v) {
+    if (uikitsOwn(v.class) && ![gAttached containsObject:v]) return NO;
     static NSMapTable<UIViewController *, NSNumber *> *since;
     if (!since) since = [NSMapTable weakToStrongObjectsMapTable], gLooseClasses = [NSMutableSet set];
     NSString *cls = NSStringFromClass(v.class);
@@ -362,9 +370,15 @@ static void walk(UIView *v, Walk *k) {
     if (animates(v.layer) || staleBack(v)) k->moving = YES;
     if (v.layer.needsLayout) k->unlaid = YES;
     UIResponder *owner = v.nextResponder;
-    if ([owner isKindOfClass:UIViewController.class] && !attached((UIViewController *)owner)) {
-        [k->loose addObject:NSStringFromClass(owner.class)];
-        if (leaving((UIViewController *)owner)) k->moving = YES;
+    if ([owner isKindOfClass:UIViewController.class]) {
+        UIViewController *c = (UIViewController *)owner;
+        if (attached(c)) {
+            if (!gAttached) gAttached = [NSHashTable weakObjectsHashTable];
+            [gAttached addObject:c];
+        } else {
+            [k->loose addObject:NSStringFromClass(c.class)];
+            if (leaving(c)) k->moving = YES;
+        }
     }
     const Kind *kind = kindOf(v);
     if (kind->remote) k->remote = YES;

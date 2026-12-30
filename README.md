@@ -112,6 +112,10 @@ is in front, so a button in your app that reads like a prompt's is left alone.
 
 - Animations finish at once and frames start without waiting for the 60 Hz
   display.
+- After the warm-up, calls to UIKit's push, pop, present and dismiss methods run
+  as if the app had asked for no animation, so a custom transition is skipped too.
+  A subclass that runs its own without calling UIKit's method keeps it. The new
+  screen is drawn; the frames on the way to it are not.
 - The keyboard never appears, and its layout is not computed.
 - Web pages stay blank. WebKit's content, rendering and networking processes
   never start. The web views' cookie store and site data read as empty, and
@@ -140,17 +144,22 @@ On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox:
 
 | Simulators | Drawn | Cores left free | Time | Range | CPU time | Cores used, on average |
 |---|---|---|---|---|---|---|
-| 4 | yes | all | 6.2 s | 5.5 to 7.5 s | 40 s | 6.4 |
-| 4 | `headless` | all | 5.2 s | 5.0 to 5.4 s | 21 s | 4.1 |
-| 3 | `headless` | all | 6.6 s | 6.1 to 7.4 s | 20 s | 3.0 |
-| 2 | `headless` | all | 10.0 s | 9.3 to 12.6 s | 20 s | 2.0 |
-| 4 | `headless` | 4 | 7.7 s | 6.8 to 8.2 s | 26 s | 3.4 |
-| 3 | `headless` | 4 | 8.9 s | 8.3 to 9.9 s | 26 s | 2.9 |
-| 4 | yes | 4 | 10.1 s | 9.4 to 12.0 s | 34 s | 3.3 |
+| 4 | yes | all | 5.6 s | 5.2 to 5.9 s | 34 s | 6.1 |
+| 4 | `headless` | all | 4.4 s | 3.9 to 4.8 s | 20 s | 4.4 |
+| 3 | `headless` | all | 5.6 s | 5.1 to 5.8 s | 18 s | 3.1 |
+| 2 | `headless` | all | 7.6 s | 7.1 to 8.4 s | 15 s | 2.0 |
+| 4 | `headless` | 4 | 6.4 s | 5.2 to 7.5 s | 22 s | 3.5 |
+| 3 | `headless` | 4 | 7.4 s | 6.7 to 7.6 s | 21 s | 2.9 |
+| 4 | yes | 4 | 8.2 s | 7.4 to 9.7 s | 27 s | 3.3 |
 
 CPU time covers everything running in the simulators, loupe and explore. For the
 last three rows, 14 high-priority threads kept 14 of the 18 cores busy. The other
 four were for the whole Mac, and its other work took about one of them.
+
+Loupe booted the simulators in its slim mode. Two iOS services were also stopped
+in each: `com.apple.managedappdistributiond`, which relaunched every ten seconds
+in those boots, and `com.apple.diagnosticd`, which handles log messages. Each used
+about one second of CPU time a run.
 
 ## Compare two setups
 
@@ -172,18 +181,19 @@ Median of eight replays on the same Mac:
 
 | Drawn | Cores left free | Time | Range | CPU time | Different screens | Missed presses |
 |---|---|---|---|---|---|---|
-| yes | all | 7.1 s | 7.0 to 7.8 s | 40 s | 250 | 0 to 8 |
-| `headless` | all | 6.4 s | 6.1 to 6.8 s | 24 s | 252 | none |
-| yes | 4 | 11.3 s | 10.2 to 11.7 s | 36 s | 251 | 0 to 8 |
-| `headless` | 4 | 8.9 s | 8.1 to 10.0 s | 28 s | 252 | 0 to 8 |
+| yes | all | 5.8 s | 5.6 to 6.7 s | 34 s | 250 | 1 to 8 |
+| `headless` | all | 4.8 s | 4.7 to 5.0 s | 21 s | 254 | 0 to 1 |
+| yes | 4 | 8.6 s | 8.3 to 9.3 s | 29 s | 248 | 0 to 37 |
+| `headless` | 4 | 7.1 s | 6.8 to 7.6 s | 24 s | 250 | 0 to 7 |
 
 The clock starts when every simulator has reported its first screen, so launch
 and warm-up are left out, and it stops at the last step.
 [Counting screens](docs/api.md#counting-screens) says what makes one different.
 
 A replay can lose its place. Most misses above came from one settings button
-that wasn't there, which took the next six presses with it. An earlier run on
-this list lost 37, so check `missed` before you use a time.
+that wasn't there, which took the next six presses with it. One of the drawn runs
+with four cores lost 37 presses and took 8.5 s; the other seven lost 8 or fewer
+and took 8.3 to 9.3 s. Check `missed` before you use a time.
 
 The list was recorded as a longer walk of 440 presses. It ends where, on average,
 its replays with four cores had made 376, so the four simulators finish at about

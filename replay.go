@@ -154,10 +154,14 @@ func (w *walker) followLocked(o *observation, usable []*control) (p press, c *co
 				}
 			}
 			if c == nil {
+				turnup := w.run.t.Turnup
+				if w.run.req.Fast { // nothing there waits for an animation
+					turnup /= 2
+				}
 				if w.missing.IsZero() {
 					w.missing = time.Now()
 				}
-				if time.Since(w.missing) < w.run.t.Turnup {
+				if time.Since(w.missing) < turnup {
 					return p, nil, true, true
 				}
 				w.list, w.gone = w.list[1:], 0

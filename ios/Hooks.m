@@ -246,6 +246,32 @@ static void hurryLayers(void) {
             }
 }
 
+// A push, a pop or a presentation takes many frames to get through even with its
+// animation sped up, and draws each of them. Without the animation the new screen
+// is drawn once. This includes an app's own transitions, unless a subclass runs
+// them without calling UIKit's method.
+static void noTransitions(void) {
+    Class nav = UINavigationController.class, any = UIViewController.class;
+    SEL push = @selector(pushViewController:animated:), pop = @selector(popViewControllerAnimated:);
+    SEL popRoot = @selector(popToRootViewControllerAnimated:), popTo = @selector(popToViewController:animated:);
+    SEL set = @selector(setViewControllers:animated:);
+    SEL present = @selector(presentViewController:animated:completion:), dismiss = @selector(dismissViewControllerAnimated:completion:);
+    void (*oldPush)(id, SEL, id, BOOL) = (void *)class_getMethodImplementation(nav, push);
+    id (*oldPop)(id, SEL, BOOL) = (void *)class_getMethodImplementation(nav, pop);
+    id (*oldPopRoot)(id, SEL, BOOL) = (void *)class_getMethodImplementation(nav, popRoot);
+    id (*oldPopTo)(id, SEL, id, BOOL) = (void *)class_getMethodImplementation(nav, popTo);
+    void (*oldSet)(id, SEL, id, BOOL) = (void *)class_getMethodImplementation(nav, set);
+    void (*oldPresent)(id, SEL, id, BOOL, id) = (void *)class_getMethodImplementation(any, present);
+    void (*oldDismiss)(id, SEL, BOOL, id) = (void *)class_getMethodImplementation(any, dismiss);
+    hook(nav, NSStringFromSelector(push), ^(id me, id c, BOOL animated) { oldPush(me, push, c, NO); });
+    hook(nav, NSStringFromSelector(pop), ^id(id me, BOOL animated) { return oldPop(me, pop, NO); });
+    hook(nav, NSStringFromSelector(popRoot), ^id(id me, BOOL animated) { return oldPopRoot(me, popRoot, NO); });
+    hook(nav, NSStringFromSelector(popTo), ^id(id me, id c, BOOL animated) { return oldPopTo(me, popTo, c, NO); });
+    hook(nav, NSStringFromSelector(set), ^(id me, id all, BOOL animated) { oldSet(me, set, all, NO); });
+    hook(any, NSStringFromSelector(present), ^(id me, id c, BOOL animated, id done) { oldPresent(me, present, c, NO, done); });
+    hook(any, NSStringFromSelector(dismiss), ^(id me, BOOL animated, id done) { oldDismiss(me, dismiss, NO, done); });
+}
+
 static void noKeyboard(void) {
     for (NSString *c in @[ @"UIKeyboardSceneDelegate", @"UIPeripheralHost" ])
         for (NSString *s in @[ @"automaticAppearanceEnabled", @"automaticAppearanceReallyEnabled", @"automaticAppearanceEnabledInternal" ])
@@ -389,6 +415,7 @@ void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing) {
     noKeyboard();
     noOtherProcesses();
     [UIView setAnimationsEnabled:NO];
+    noTransitions();
     if (gHeadless) noPictures();
     hurryLayers();
     [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil
