@@ -143,6 +143,7 @@ func newRun(id string, req runRequest, who caller, app *appFile, loupe *loupeCli
 		brain: newBrain(), skips: map[skipped]bool{}}
 	for i, target := range req.Targets {
 		w := &walker{run: r, target: target, conns: make(chan *agentConn, 1), policy: newPolicy(req.Seed, i)}
+		w.policy.down = !req.Hook || !strings.HasPrefix(target, "sim:")
 		if req.Replay != nil {
 			w.list = req.Replay[i]
 		}
@@ -165,8 +166,11 @@ func (q *runRequest) normalize() error {
 		if !targetRe.MatchString(t) {
 			return fmt.Errorf("target %q is not a simulator (sim:<udid>) or an Android emulator (avd:<name>) on this Mac", t)
 		}
-		if q.Hook && !strings.HasPrefix(t, "sim:") {
-			return fmt.Errorf("target %q: hook is for simulators", t)
+		if (q.Fast || q.Headless || q.Wipe) && !strings.HasPrefix(t, "sim:") {
+			return fmt.Errorf("target %q: fast, headless and wipe are for simulators", t)
+		}
+		if strings.HasPrefix(t, "sim:") != strings.HasPrefix(q.Targets[0], "sim:") {
+			return errors.New("a run takes simulators or emulators, not both: they would share one map of the app")
 		}
 		if seen[t] {
 			return fmt.Errorf("target %q is named twice", t)
@@ -339,8 +343,13 @@ func (r *run) status() runStatus {
 		st.Status = "stopped"
 	}
 	for s := range r.skips {
+		// Most rows that were cut off had their turn once they were whole.
+		if s.Why == cutOff && (r.brain.tried[controlKey(s.Controller, s.Control)] || strings.Contains(s.Control, "|#")) {
+			continue
+		}
 		st.Skipped = append(st.Skipped, s)
 	}
+	st.Skipped = append(st.Skipped, r.brain.lost()...)
 	slices.SortFunc(st.Skipped, func(a, b skipped) int {
 		return strings.Compare(a.Controller+"\x00"+a.Control, b.Controller+"\x00"+b.Control)
 	})

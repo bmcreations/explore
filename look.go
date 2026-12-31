@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// uiNode and uiDoc are loupe's /api/ui: the accessibility tree of what is in
-// front, in device pixels, parents before children and what is on top last.
+// uiNode and uiDoc are loupe's /api/ui, and what the Android library sends: the
+// accessibility tree of what is in front, in device pixels, parents before
+// children and what is on top last.
 type uiNode struct {
 	Class         string   `json:"class"`
 	ID            string   `json:"id"`
@@ -20,7 +21,8 @@ type uiNode struct {
 	Bounds        [4]int   `json:"bounds"` // left, top, right, bottom
 	Clickable     bool     `json:"clickable"`
 	Scrollable    bool     `json:"scrollable"`
-	ScrollForward *bool    `json:"scrollForward"` // Android only
+	ScrollForward *bool    `json:"scrollForward"` // Android only, as is the next
+	ScrollBack    *bool    `json:"scrollBackward"`
 	Checkable     bool     `json:"checkable"`
 	Checked       bool     `json:"checked"`
 	Selected      bool     `json:"selected"`
@@ -68,9 +70,47 @@ func (n *uiNode) input() bool {
 // flat is a node with what it is inside of.
 type flat struct {
 	*uiNode
-	depth             int
+	index, depth      int
 	inControl, inList bool // inside something clickable, or something that scrolls
 	inWeb             bool
+	list              *uiNode // the innermost thing around it that scrolls
+}
+
+// atEdge says whether its list can scroll on past the edge it touches, so that
+// a part of it may be out of sight.
+func (f flat) atEdge() bool {
+	l := f.list
+	return l.Bounds[1] >= f.Bounds[1] && l.ScrollBack != nil && *l.ScrollBack ||
+		l.Bounds[3] <= f.Bounds[3] && l.ScrollForward != nil && *l.ScrollForward
+}
+
+// texts counts the texts inside a node.
+func (n *uiNode) texts() (all int) {
+	for i := range n.Children {
+		if c := &n.Children[i]; c.label() != "" {
+			all++
+		}
+		all += n.Children[i].texts()
+	}
+	return all
+}
+
+// isCutOff says whether a row may have more to say than the tree shows. Android
+// leaves out text that is scrolled out of sight, and that may be the part that
+// says what the row does. Whole rows of the same list tell how much there should
+// be. A control's own text always stays.
+func (f flat) isCutOff(all []flat) bool {
+	if f.list == nil || f.label() != "" || !f.atEdge() {
+		return false
+	}
+	most := 0
+	for _, g := range all {
+		if g.list == f.list && g.Clickable && !g.atEdge() && g.Bounds[0] == f.Bounds[0] && g.Bounds[2] == f.Bounds[2] {
+			most = max(most, g.texts())
+		}
+	}
+	n := f.texts()
+	return n == 0 || most == 0 || n < most
 }
 
 // place is what a tree is read against: things one tree doesn't say.
@@ -84,6 +124,9 @@ type place struct {
 
 var digits = regexp.MustCompile(`[0-9]+`)
 
+// cutOff is why a row is not pressed for now: another part of it may say more.
+const cutOff = "cut off"
+
 // steady is a text without what tends to change in it: "3 items" and "4 items"
 // are one screen's title.
 func steady(s string) string {
@@ -94,21 +137,24 @@ func steady(s string) string {
 	return s
 }
 
-// read turns a settled tree into the observation the library would have sent.
-// What a tree can't say stays out of it: no view controllers, and no telling
-// a red alert button from another.
+// read turns a settled tree into the observation the iOS library would have
+// sent. What a tree can't say stays out of it: no view controllers, and no
+// telling a red alert button from another.
 func (p place) read(doc *uiDoc) *observation {
 	var all []flat
 	var walk func(ns []uiNode, f flat)
 	walk = func(ns []uiNode, f flat) {
 		for i := range ns {
 			n := &ns[i]
-			f.uiNode = n
+			f.uiNode, f.index = n, len(all)
 			all = append(all, f)
 			in := f
 			in.depth++
 			in.inControl = f.inControl || n.Clickable
 			in.inList = f.inList || n.Scrollable
+			if n.Scrollable {
+				in.list = n
+			}
 			in.inWeb = f.inWeb || n.Class == "WebView" || n.Class == "WebArea" || !p.android && page(n)
 			walk(n.Children, in)
 		}
@@ -148,7 +194,7 @@ func (p place) read(doc *uiDoc) *observation {
 		if !f.Clickable || f.Disabled || f.Bounds[0] >= f.Bounds[2] || f.Bounds[1] >= f.Bounds[3] {
 			continue
 		}
-		c := control{Kind: "view", Class: f.Class, ID: f.ID, Label: f.label()}
+		c := control{Kind: "view", Class: f.Class, ID: f.ID, Label: f.label(), node: f.index}
 		inside(f.uiNode, &c)
 		b := f.Bounds
 		x, y := (b[0]+b[2])/2, (b[1]+b[3])/2
@@ -169,6 +215,9 @@ func (p place) read(doc *uiDoc) *observation {
 			c.Refuse = "link"
 		case f.Checkable || f.Class == "Slider" || f.Class == "SeekBar" || f.Class == "Incrementor":
 			c.Kind = "switch"
+		}
+		if p.android && c.Refuse == "" && f.isCutOff(all) {
+			c.Refuse = cutOff
 		}
 		o.Controls = append(o.Controls, c)
 	}
@@ -334,7 +383,7 @@ func (p place) name(o *observation, shown []flat) {
 // scrolls adds what a finger could scroll down. A list's page is known by the
 // first text in it, so its name changes when it has moved.
 func (p place) scrolls(o *observation, shown []flat, below bool, numbered func(string) string) {
-	add := func(class, id string, b [4]int) {
+	add := func(class, id string, node int, b [4]int) {
 		first := ""
 		for _, f := range shown {
 			x, y := (f.Bounds[0]+f.Bounds[2])/2, (f.Bounds[1]+f.Bounds[3])/2
@@ -343,17 +392,17 @@ func (p place) scrolls(o *observation, shown []flat, below bool, numbered func(s
 				break
 			}
 		}
-		o.Controls = append(o.Controls, control{Name: numbered("SCROLL|" + class + " at " + steady(first)), Kind: "scroll", Class: class, ID: id,
+		o.Controls = append(o.Controls, control{Name: numbered("SCROLL|" + class + " at " + steady(first)), Kind: "scroll", Class: class, ID: id, node: node,
 			Frame: [4]float64{float64(b[0]), float64(b[1]), float64(b[2] - b[0]), float64(b[3] - b[1])}})
 	}
 	if p.android {
 		for _, f := range shown {
 			if b := f.Bounds; f.Scrollable && !f.inWeb && f.ScrollForward != nil && *f.ScrollForward && b[3]-b[1] > p.height*3/10 {
-				add(f.Class, f.ID, b)
+				add(f.Class, f.ID, f.index, b)
 			}
 		}
 	} else if below {
-		add("screen", "", [4]int{0, p.height * 15 / 100, p.width, p.height * 9 / 10})
+		add("screen", "", 0, [4]int{0, p.height * 15 / 100, p.width, p.height * 9 / 10})
 	}
 }
 

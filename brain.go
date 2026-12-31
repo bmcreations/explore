@@ -91,6 +91,31 @@ func (b *brain) miss(o *observation) {
 	}
 }
 
+// lost lists what a walk gave up looking for, but for pages of a list: those are
+// named by what is on top, so the same rows come by under other names.
+func (b *brain) lost() (all []skipped) {
+	for controller, names := range b.known {
+		for name := range names {
+			if k := controlKey(controller, name); b.missed[k] >= maxMissed && !b.tried[k] && !b.avoid[k] && !strings.HasPrefix(name, "SCROLL|") {
+				all = append(all, skipped{controller, name, "not found again"})
+			}
+		}
+	}
+	return all
+}
+
+// elsewhere says whether the controller showed an untried control when it was
+// scrolled to another place.
+func (b *brain) elsewhere(o *observation) bool {
+	at := scrolledTo(o)
+	for name := range b.known[o.Controller] {
+		if k := controlKey(o.Controller, name); !b.tried[k] && !b.avoid[k] && b.missed[k] < maxMissed && b.place[k] != at {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *brain) untried(controller string) bool {
 	for name := range b.known[controller] {
 		if k := controlKey(controller, name); !b.tried[k] && !b.avoid[k] && b.missed[k] < maxMissed {
@@ -136,6 +161,9 @@ func (b *brain) frontier() map[string]int {
 type policy struct {
 	rng  *rand.Rand
 	uses map[string]int // state signature and control -> presses from there
+	// down goes back down a list for the rows it left there. It is off with the
+	// hook on iOS, where the published times were measured without it.
+	down bool
 }
 
 func newPolicy(seed uint64, simulator int) *policy {
@@ -162,7 +190,7 @@ func (p *policy) choose(b *brain, o *observation, controls []*control, justReset
 		b.tried[controlKey(o.Controller, pick.Name)] = true
 	} else {
 		b.miss(o)
-		far := b.frontier()
+		far, below := b.frontier(), p.down && b.elsewhere(o)
 		best := 1e9
 		for _, c := range usable {
 			cost := 6.0 // leads somewhere unknown
@@ -174,6 +202,9 @@ func (p *policy) choose(b *brain, o *observation, controls []*control, justReset
 				}
 			}
 			cost += 4*float64(p.uses[o.Sig+"\x00"+c.Name]) + p.rng.Float64()*1.4
+			if below && c.Kind == "scroll" {
+				cost = -1 // however often: miss puts an end to it
+			}
 			if cost < best {
 				best, pick = cost, c
 			}

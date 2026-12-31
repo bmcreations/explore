@@ -197,12 +197,22 @@ var errPerson = errors.New("a prompt is waiting for a person")
 // for the prompt to go before it says so.
 const promptReady = 500 * time.Millisecond
 
+// An Android app with the hook knows that something covers it before the tree
+// shows what.
+const promptDrawn = time.Second
+
 // decline says no to the system prompt on screen, and whether there was one to
 // say it to. errPerson means loupe leaves this one to a person.
 func (c *loupeClient) decline(ctx context.Context, who caller, target string) (bool, error) {
-	doc := &uiDoc{}
-	if err := c.call(ctx, who, "GET", "/api/ui", url.Values{"target": {target}, "interactive": {"1"}}, nil, doc); err != nil {
-		return false, err
+	var doc *uiDoc
+	for began := time.Now(); ; sleep(ctx, 50*time.Millisecond) {
+		doc = &uiDoc{}
+		if err := c.call(ctx, who, "GET", "/api/ui", url.Values{"target": {target}, "interactive": {"1"}}, nil, doc); err != nil {
+			return false, err
+		}
+		if doc.Prompt != nil || strings.HasPrefix(target, "sim:") || time.Since(began) > promptDrawn {
+			break
+		}
 	}
 	if p := doc.Prompt; p != nil {
 		switch {

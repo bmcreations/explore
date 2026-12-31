@@ -1,8 +1,7 @@
 // Command explore is a loupe extension that walks an app on iOS
 // simulators or Android emulators: it presses controls nobody has pressed yet
-// and reports every step. It reads the screen and touches it through loupe, or on
-// a simulator through a small library loaded into the app when a run asks for the
-// hook. It reaches devices only through loupe's HTTP API and imports none of
+// and reports every step. It reads the screen and touches it through loupe, or
+// through a small library loaded into the app when a run asks for the hook. It reaches devices only through loupe's HTTP API and imports none of
 // loupe's code.
 package main
 
@@ -22,7 +21,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:18493", "listen address; loopback only")
 	loupeURL := flag.String("loupe", "https://localhost:18456", "loupe base URL")
-	src := flag.String("src", defaultSrcDir(), "directory holding ios/ and apps/")
+	src := flag.String("src", defaultSrcDir(), "directory holding ios/, android/ and apps/")
 	dataDir := flag.String("data-dir", defaultDataDir(), "where the built library, your own app files and run logs live")
 	name := flag.String("name", "explore", "name to register with loupe")
 	flag.Parse()
@@ -44,9 +43,10 @@ func main() {
 	}
 	s := newServer(serverConfig{
 		Name: *name, Addr: ln.Addr().String(), Token: token, Secret: randomHex(32), DataDir: *dataDir,
-		Loupe: loupe,
-		Apps:  appFiles{dirs: appDirs(*src, *dataDir)},
-		Build: newBuilder(filepath.Join(*src, "ios"), filepath.Join(*dataDir, "build")).dylib,
+		Loupe:        loupe,
+		Apps:         appFiles{dirs: appDirs(*src, *dataDir)},
+		Build:        newBuilder(filepath.Join(*src, "ios"), filepath.Join(*dataDir, "build"), ".dylib").lib,
+		BuildAndroid: newBuilder(filepath.Join(*src, "android"), filepath.Join(*dataDir, "build"), ".android").lib,
 	})
 	go loupe.keepRegistered(s.cfg.Addr, *name, s.cfg.Secret)
 	log.Printf("explore: %s listening on %s, loupe %s, data %s", *name, s.cfg.Addr, *loupeURL, *dataDir)

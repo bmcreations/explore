@@ -21,19 +21,25 @@ in two ways:
   tree and sends touches, both through loupe's HTTP API. Nothing is loaded into
   the app, so any build works, and links, permissions and animations behave as
   they do for a person.
-- **With the hook**, `"hook": true`, on simulators only. `ios/` is a small
-  Objective-C library that loupe loads into the app at launch with
-  `DYLD_INSERT_LIBRARIES`, so the app needs no code change. It lists what a finger
-  could press and sends the press as a touch event inside the app. It sees when
-  transitions and SwiftUI updates end, so there is no fixed wait after a press.
+- **With the hook**, `"hook": true`, on either. Loupe loads a small library into
+  the app at launch, so the app needs no code change. The library sends what is on
+  screen and makes the press as a touch event inside the app. It sees when a
+  transition ends, so there is no fixed wait after a press.
+  - `ios/` is Objective-C, loaded with `DYLD_INSERT_LIBRARIES`. It lists what a
+    finger could press itself, and also sees SwiftUI updates end.
+  - `android/` is Java, started by a JVMTI agent, which Android allows only in a
+    debuggable build. It sends the same tree that loupe reads, so an app has the
+    same screens and controls with the hook and without. It covers views and
+    Compose.
 
 | | From outside | With the hook |
 |---|---|---|
-| Devices | iOS simulators, Android emulators | iOS simulators |
-| Median press in the test app | 0.8 s on iOS, 0.9 s on Android | 0.45 s, or 0.02 s with `fast` |
-| Knows a screen by | its title, or the identifiers in its bars; on Android also its activity | its view controller |
-| Opening a URL, Face ID | happens | answered "no" inside the app |
-| `fast`, `headless`, `wipe` | no | yes |
+| Apps | any build | any build on iOS, debuggable ones on Android |
+| Median press in the test app | 0.8 s on iOS, 0.9 s on Android | 0.45 s on iOS, or 0.02 s with `fast`; 0.23 s on Android |
+| Knows a screen by | its title, or the identifiers in its bars; on Android also its activity | its view controller on iOS; the same as from outside on Android |
+| Opening a URL | happens | answered "no" inside the app |
+| Face ID | happens | answered "no" inside the app |
+| `fast`, `headless`, `wipe` | no | on iOS |
 
 Until 31 December 2026 every run used the hook. A request written before then needs
 `"hook": true` to do what it did.
@@ -48,8 +54,9 @@ loupe ext add explore -url https://github.com/bmcreations/explore
 ```
 
 To run it from a clone instead: `go build -o explore . && ./explore`. It
-registers with the loupe on this Mac, and builds the library the first time a
-run asks for the hook.
+registers with the loupe on this Mac, and builds a platform's library the first
+time a run there asks for the hook. For Android that also takes the SDK's
+build-tools and NDK, and a JDK.
 
 ## Tell it what to leave alone
 
@@ -65,15 +72,15 @@ press. Write `~/Library/Caches/loupe/explore/apps/<bundle id or package>.json`:
 }
 ```
 
-- `screens`: screens on which nothing is pressed in a run from outside. An entry
-  matches a screen that has it in the title or a heading, in the identifier of
-  anything on it but a control, or on Android in the name of the activity. When
-  one appears, explore starts the app again and does not press the control that
-  led there again. Write `[]` if there are none.
-- `controllers`: the same for a run with the hook, matched against the class names
-  of the view controllers. Here explore goes back to the app's first screen, and
-  relaunches only if that isn't enough. A run needs whichever of the two it goes
-  by, and is refused if that one is missing.
+- `screens`: screens on which nothing is pressed, for every run on Android and for
+  runs from outside on iOS. An entry matches a screen that has it in the title or
+  a heading, in the identifier of anything on it but a control, or on Android in
+  the class name of the activity. With the hook it can also name a fragment. When
+  one appears, explore leaves it and does not press the control that led there
+  again. Write `[]` if there are none.
+- `controllers`: the same for a run with the hook on iOS, matched against the class
+  names of the view controllers. A run needs whichever of the two it goes by, and
+  is refused if that one is missing.
 - `controls`: controls never pressed. An entry matches any class name, text or
   accessibility identifier containing it, on the control or on anything inside
   it.
@@ -89,7 +96,7 @@ one and can't loosen it.
 **Use a build and an account you can afford to lose.** Explore also refuses
 controls whose text looks risky (pay, send, delete, sign out and similar),
 controls with too much text to read whole, and switches unless you ask for them.
-With the hook it refuses buttons iOS draws in red. From outside a red button looks
+With the hook on iOS it refuses buttons drawn in red. Elsewhere a red button looks
 like any other, so in an alert it presses only what backs out, such as Cancel, or
 an only button; it also refuses links, web pages and text fields. The word list
 is English only and can't know that a button saying "Confirm" costs money. Your
@@ -107,8 +114,8 @@ curl -sk -X POST https://localhost:18456/api/ext/explore/v1/runs \
   -d '{"target":"sim:<udid>","package":"com.example.app","steps":200}'
 ```
 
-An emulator is `"target":"avd:<name>"`. Add `"hook":true` on a simulator to work
-from inside the app.
+An emulator is `"target":"avd:<name>"`. Add `"hook":true` to work from inside
+the app.
 
 [docs/api.md](docs/api.md) has every field, the steps feed and how to pause on
 each new state to take a screenshot. Each run is also written to
@@ -136,12 +143,16 @@ slow to answer, no press goes out once the last good check is a second old.
 From outside, nothing. Permission prompts are declined through loupe, and when a
 control opens another app, explore starts yours again.
 
-With the hook, opening a URL, Face ID and passcode checks and asking for
+With the hook on iOS, opening a URL, Face ID and passcode checks and asking for
 notifications are answered "no" inside the app, and changing the app icon does
 nothing. Other iOS prompts are declined through loupe, and only while iOS itself
 is in front, so a button in your app that reads like a prompt's is left alone.
 
-`"fast": true`, with the hook, changes more:
+With the hook on Android, starting an activity of another app does nothing: a web
+address, the share sheet, a file picker. An activity started for a result gets
+"cancelled". Permission prompts come up and are declined through loupe.
+
+`"fast": true`, with the hook on iOS, changes more:
 
 - Animations finish at once and frames start without waiting for the 60 Hz
   display.
@@ -268,7 +279,7 @@ From outside:
 - After three presses in a row that change nothing, explore takes the screen to be
   covered and starts the app again. Each of those controls gets one more try.
 
-With the hook:
+With the hook on iOS:
 
 - It relies on private UIKit and SwiftUI API. A new iOS can break it; a run then
   stops and names what is missing. Developed against iOS 27.2.
@@ -284,8 +295,21 @@ With the hook:
   the app, where it could press a button with the same words (OK, Cancel, Close,
   Not Now).
 
+With the hook on Android:
+
+- It uses private Android API, which a new Android can take away. A run then stops
+  and names what is missing. Developed against Android 16.
+- What the app does after a screen has settled can be missed, as on iOS.
+
 Both ways:
 
+- A control left for later that doesn't show again in enough visits is given up and
+  listed in `skipped` as `not found again`. With the hook on iOS the walk doesn't
+  scroll back down a list on purpose for the rows it left there, so a long list can
+  end up with some of them.
+- On Android a row that its list's top or bottom edge cuts off is not pressed while
+  it shows less text than the whole rows around it, since the missing text may be
+  what says what it does. A card cut off at the side is pressed.
 - A prompt that arrives late can be recorded against the control pressed
   after the one that caused it. That control gets one more try.
 - A control that was on a screen once can go away. When nothing else there is

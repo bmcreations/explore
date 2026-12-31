@@ -18,17 +18,17 @@ Errors are `{"error": "..."}`.
 
 | Field | Default | |
 |---|---|---|
-| `target` or `targets` | | One device, or up to eight that share one map: `sim:<udid>` or `avd:<name>`. |
+| `target` or `targets` | | One device, or up to eight of one platform that share one map: `sim:<udid>` or `avd:<name>`. |
 | `package` | | The app's bundle ID or Android package. It must be installed. |
-| `hook` | false | Load the library into the app and work from inside it. Simulators only. See the README. |
+| `hook` | false | Load the library into the app and work from inside it. On Android the app must be debuggable. See the README. |
 | `steps` | 400 | Step budget across all devices, at most 20000. Launches, relaunches and changes the app makes by itself don't count towards it. |
 | `seconds` | 300 | Time limit from the moment every device is ready, at most 3600. |
 | `warmupMs` | 3000 | From launch to the first look, at most 60000. |
 | `seed` | 1 | Varies the order of presses. |
 | `switches` | false | Press switches too. They can change saved settings. |
-| `fast` | false | With `hook`, skip animations, the keyboard and web pages. See the README. |
-| `headless` | false | With `hook` and `fast`, also stop drawing the app. Its screen stays black. |
-| `wipe` | false | With `hook`, empty the app's data before the first launch. |
+| `fast` | false | On a simulator with `hook`, skip animations, the keyboard and web pages. See the README. |
+| `headless` | false | On a simulator with `hook` and `fast`, also stop drawing the app. Its screen stays black. |
+| `wipe` | false | On a simulator with `hook`, empty the app's data before the first launch. |
 | `holdOnNew` | false | Pause on each state seen for the first time. |
 | `replay` | | Press exactly these, one list per device, instead of choosing. |
 | `with` | | Other loupe extensions to load in the same launch. |
@@ -43,10 +43,10 @@ Errors are `{"error": "..."}`.
 ```
 
 - `status` is `starting`, `running` or `stopped`, and `reason` says why it stopped.
-- `states` counts distinct pairs of view controller, or of screen in a run without
-  the hook, and reachable controls, known by their accessibility identifiers. Text, list contents and switch positions
-  don't make a new one, except on a screen where no control has an identifier:
-  there the controls are known by their labels.
+- `states` counts distinct pairs of a `controller`, as in the steps below, and
+  reachable controls, known by their accessibility identifiers. Text, list
+  contents and switch positions don't make a new one, except on a screen where no
+  control has an identifier: there the controls are known by their labels.
 - `looks` counts distinct screens with text and switch positions included, so it
   is usually the larger number. See [Counting screens](#counting-screens).
 - `missed` counts the entries of a replay that were never pressed.
@@ -54,7 +54,10 @@ Errors are `{"error": "..."}`.
   it leaves out the launch and the warm-up.
 - `skipped` lists each control that was not pressed and why: `app file`, `text`
   (risky, or too long to read whole), `destructive`, `alert text` or `switch`, and
-  without the hook also `alert`, `link`, `text field` or `web page`.
+  on Android or without the hook also `alert`, `link`, `text field` or `web page`.
+  On Android `cut off` is a row that only ever showed in part, at the edge of its
+  list, where some of its text can be missing. `not found again` is a control the
+  walk saw, left for later and gave up looking for.
 - `boundaries` repeats the steps that met one.
 
 ## Steps
@@ -70,9 +73,9 @@ Errors are `{"error": "..."}`.
 - `action` is `launch`, `press`, `scroll`, `reset` (back to the first screen),
   `relaunch`, `change` for something the app did by itself, or `dismiss` when a
   replay closed what covered the screen of its next entry.
-- `controller` and `fromController` are view controller classes. Without the hook
-  they are the screen's title or, if it has none, the identifiers in its bars. On
-  Android the activity comes first.
+- `controller` and `fromController` are view controller classes on iOS with the
+  hook. Otherwise they are the screen's title or, if it has none, the identifiers
+  in its bars, and on Android the activity comes first.
 - `from` and `to` are state keys. They are the same from one run to the next for
   the same build, so a caller can store them.
 - `new` is set the first time a run sees the state.
@@ -82,9 +85,9 @@ Errors are `{"error": "..."}`.
   nothing was pressed.
 - `timeout` means the screen was still moving after 1.5 s, or 5 s without the hook.
 - `boundary` is `prompt` (the system or another app covered it), `blocked` (a
-  controller or screen the app file names) or `lost` (the app crashed or stopped answering). The control that
-  led there is on the step. It is not pressed again, except once after a first
-  prompt.
+  controller or screen the app file names) or `lost` (the app crashed or stopped
+  answering). The control that led there is on the step. It is not pressed again,
+  except once after a first prompt.
 
 ## Capturing each new state
 
@@ -110,11 +113,11 @@ to `/v1/runs`. An entry looks like this:
 
 - `action` is `press`, `scroll` or `reset`. A reset goes back to the first screen
   and has no control.
-- `on` is the view controller and `name` the control on it. Explore finds the
+- `on` is the `controller` and `name` the control on it. Explore finds the
   control by these two. The number after `#` tells apart controls on the screen
   that would otherwise have the same name.
-- `label`, and `at`, the control's centre, are for other tools. `at` is in points,
-  or in the device's pixels without the hook.
+- `label`, and `at`, the control's centre, are for other tools. `at` is in points
+  on iOS with the hook, else in the device's pixels.
 
 If something is presented over the entry's screen, such as a tip that appeared
 late, the replay closes it first. A control that changes just before its press is
@@ -149,7 +152,7 @@ Positions, colours and pictures are not in it, so two screens that differ only i
 those count as one. The same list scrolled to rows with other text is a different
 screen, and so is one with a switch flipped.
 
-That is with the hook. Without it a `sig` covers every node of the accessibility
-tree that is on the screen: its depth, class, identifier, texts and value, and
-whether it is checked, selected, focused or disabled. Don't compare `looks` from
-the two kinds of run.
+That is with the hook on iOS. Otherwise a `sig` covers every node of the
+accessibility tree that is on the screen: its depth, class, identifier, texts and
+value, and whether it is checked, selected, focused or disabled. Don't compare
+`looks` from the two kinds of run.

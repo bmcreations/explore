@@ -50,7 +50,7 @@ type walker struct {
 	relaunches int
 	barren     int
 
-	// From outside, the tree still lists the buttons under a view that covers
+	// Read as a tree, a screen still lists the buttons under a view that covers
 	// them, and pressing those does nothing.
 	changed bool            // a press changed this screen without leaving it
 	came    map[string]bool // controls first seen with that change: the cover's own
@@ -336,7 +336,7 @@ func (w *walker) handle(o *observation) (*reply, error) {
 			}
 		}
 	}
-	if !r.req.Hook && r.req.Replay == nil {
+	if (!r.req.Hook || w.android()) && r.req.Replay == nil {
 		w.cover(o, s.Gone)
 	}
 	s.New = !r.brain.keys[key]
@@ -595,12 +595,7 @@ func (w *walker) prompt() (*reply, error) {
 		w.boundaryLocked("prompt")
 	}
 	r.mu.Unlock()
-	if w.prompted {
-		if !w.relaunch() {
-			return nil, errStopped
-		}
-		return nil, nil
-	}
+	again := w.prompted
 	w.prompted = true
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
@@ -609,7 +604,10 @@ func (w *walker) prompt() (*reply, error) {
 		r.stop(fmt.Sprintf("%s shows a prompt that loupe leaves to a person", w.target))
 		return nil, errStopped
 	}
-	if !declined && !r.req.Hook { // it is another app, which won't go away by itself
+	// Android brings a prompt that is still up to the front instead of launching
+	// the app under it, so even one too many is declined first. Without the hook
+	// it can be another app, which won't go away by itself.
+	if again || !declined && !r.req.Hook {
 		if !w.relaunch() {
 			return nil, errStopped
 		}

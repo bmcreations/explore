@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +122,38 @@ func TestReadingAnAndroidScreen(t *testing.T) {
 	}
 	if p.root = o.Controller; slices.Contains(told(readTree(t, p, `{"class":"TextView","text":"Cart","bounds":[60,140,400,220]}`)), "back Back") {
 		t.Error("Back on the first screen leaves the app")
+	}
+}
+
+func TestARowCutOffByItsListIsNotPressed(t *testing.T) {
+	p := place{android: true, activity: "com.shop.ListActivity", width: 1080, height: 2400}
+	text := func(s string, top int) string {
+		return fmt.Sprintf(`{"class":"TextView","text":%q,"bounds":[0,%d,900,%d]}`, s, top, top+40)
+	}
+	row := func(top, bottom int, texts ...string) string {
+		return fmt.Sprintf(`{"class":"Row","clickable":true,"bounds":[0,%d,1080,%d],"children":[%s]}`, top, bottom, strings.Join(texts, ","))
+	}
+	list := func(back, forward bool, rows ...string) string {
+		return fmt.Sprintf(`{"class":"ListView","scrollable":true,"scrollBackward":%v,"scrollForward":%v,"bounds":[0,300,1080,2400],"children":[%s]}`,
+			back, forward, strings.Join(rows, ","))
+	}
+	whole := row(400, 520, text("Name", 410), text("Change it", 460))
+	button := `{"class":"Button","text":"Own text","clickable":true,"bounds":[0,2300,1080,2400]}`
+	for _, c := range []struct {
+		what, tree string
+		want       []string
+	}{
+		{"a title above the edge", list(true, false, row(300, 360, text("For good", 310)), whole), []string{"view For good (cut off)", "view Name"}},
+		{"a subtitle below the edge", list(false, true, whole, row(2340, 2400, text("Delete", 2350))), []string{"view Name", "view Delete (cut off)", "scroll "}},
+		{"no text in sight", list(true, false, row(300, 310), whole), []string{"view  (cut off)", "view Name"}},
+		{"no whole row to compare with", list(true, false, row(300, 360, text("For good", 310))), []string{"view For good (cut off)"}},
+		{"all its text in sight", list(true, false, row(300, 400, text("Phone", 300), text("Change it", 350)), whole), []string{"view Phone", "view Name"}},
+		{"a list at its top", list(false, false, row(300, 360, text("Phone", 310)), whole), []string{"view Phone", "view Name"}},
+		{"text of its own", list(false, true, whole, button), []string{"view Name", "view Own text", "scroll "}},
+	} {
+		if got := told(readTree(t, p, c.tree)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.what, got, c.want)
+		}
 	}
 }
 

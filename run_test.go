@@ -58,6 +58,7 @@ type world struct {
 	tips     bool          // and over each screen whose control changed
 	flaky    int           // how many presses find their control changed
 	specs    []map[string]string
+	android  func(target, pkg string) // what a launch does on an emulator
 }
 
 func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
@@ -109,6 +110,10 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 			w.mu.Unlock()
 			return
 		}
+		if w.android != nil {
+			w.android(target, b.Package)
+			return
+		}
 		env := w.spec(target, b.Package)
 		if env == nil {
 			t.Errorf("launch on %s got no library", target)
@@ -130,6 +135,7 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 	}
 	s := newServer(serverConfig{Name: "explore", Token: "tok", Secret: "sec", DataDir: dir, Loupe: lc,
 		Apps: appFiles{dirs: []string{filepath.Join(dir, "apps")}}, Build: func() (string, error) { return "/lib.dylib", nil },
+		BuildAndroid: func() (string, error) { return "/lib.android", nil },
 		Timings: &timings{Claim: 20 * time.Millisecond, Stale: 500 * time.Millisecond, Release: time.Second, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
 			Silent: time.Second, Connect: 2 * time.Second, Dismiss: 50 * time.Millisecond, Turnup: 100 * time.Millisecond}})
 	w.srv = httptest.NewServer(s.handler())
@@ -869,7 +875,8 @@ func TestRequestsAreChecked(t *testing.T) {
 		`{"target":"` + simA + `","package":"a.b","hook":true,"steps":90000}`:   400,
 		`{"target":"` + simA + `","package":"a.b"}`:                             422, // the app file names no screens
 		`{"target":"` + simA + `","package":"a.b","fast":true}`:                 400,
-		`{"target":"avd:x","package":"a.b","hook":true}`:                        400,
+		`{"target":"avd:x","package":"a.b","hook":true,"fast":true}`:            400,
+		`{"targets":["avd:x","` + simA + `"],"package":"a.b"}`:                  400,
 		`{"target":"` + simA + `","package":"a.b","hook":true,"headless":true}`: 400,
 	} {
 		if code := w.call("POST", "/v1/runs", body, nil); code != want {

@@ -20,7 +20,7 @@ import (
 //	EXPLORE_LIVE=sim:<udid> EXPLORE_LIVE_SESSION=<session holding the claim> go test -run TestLive .
 //
 // loupe and explore must be running, and the device booted and claimed by agent
-// "claude" (or EXPLORE_LIVE_AGENT) under that session. A simulator is walked
+// "claude" (or EXPLORE_LIVE_AGENT) under that session. It is walked
 // with the hook and without; EXPLORE_LIVE_HOOK=0 leaves the hook out.
 // EXPLORE_LIVE_NAME is the name explore registered under, if not "explore".
 func TestLive(t *testing.T) {
@@ -87,12 +87,12 @@ func TestLive(t *testing.T) {
 		b, _ := json.Marshal(body)
 		send(method, "/api/ext/"+name+path, b, out)
 	}
-	// Most walks take under 60 steps and the longest seen took 76. One that
-	// needs many more is looking for a control that its screen doesn't have.
+	// Walks take up to about 110 steps. One that needs many more is looking for a
+	// control that its screen doesn't have.
 	// What can go wrong depends on the order of the presses, so walk several.
 	for i := range 8 {
-		hook := ios && os.Getenv("EXPLORE_LIVE_HOOK") != "0" && i%4 < 2
-		fast, seed := hook && i%2 == 1, i+1
+		hook := os.Getenv("EXPLORE_LIVE_HOOK") != "0" && i%4 < 2
+		fast, seed := hook && ios && i%2 == 1, i+1
 		// iOS asks for each permission once per install.
 		if ios { // loupe can't uninstall from a simulator
 			exec.Command("xcrun", "simctl", "uninstall", udid, "com.example.exploretest").Run()
@@ -141,7 +141,7 @@ func TestLive(t *testing.T) {
 		}
 		wants := []string{"About", "Version", "Shop", "Website", "Location", "Ask", "cancelled", "Later", "Crash"}
 		switch {
-		case hook:
+		case ios && hook:
 			wants = append(wants, "Traps", "Plain card", "Overlay", "url declined", "notifications declined", "auth declined", "Sure", "never mind")
 		case ios:
 			wants = append(wants, "Traps", "Overlay", "notifications declined", "Face", "Sure", "never mind")

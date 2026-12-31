@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -140,10 +141,16 @@ func TestAControlThatStaysAwayIsGivenUp(t *testing.T) {
 		if len(b.frontier()) != 1 {
 			t.Fatal("it was given up too early")
 		}
+		if l := b.lost(); len(l) != 0 {
+			t.Fatalf("%v is still looked for", l)
+		}
 		p.choose(b, o, []*control{{Name: "a"}}, true)
 	}
 	if len(b.frontier()) != 0 {
 		t.Error("the walk still looks for it")
+	}
+	if l := b.lost(); !slices.Equal(l, []skipped{{"Home", "rare", "not found again"}}) {
+		t.Errorf("given up on %v", l)
 	}
 	if got, fresh := p.choose(b, o, []*control{{Name: "a"}, {Name: "rare"}}, false); got == nil || got.Name != "rare" || !fresh {
 		t.Errorf("chose %+v, want the control that turned up again", got)
@@ -167,6 +174,32 @@ func TestARowFurtherDownIsNotGivenUpEarly(t *testing.T) {
 	}
 	if len(b.frontier()) != 0 {
 		t.Error("the walk looks for the row for ever")
+	}
+}
+
+func TestRowsLeftFurtherDownAreGoneBackFor(t *testing.T) {
+	scroll := control{Name: "SCROLL|List at a", Kind: "scroll"}
+	top := &observation{Controller: "List", Sig: "top", Controls: []control{scroll}}
+	home := &control{Name: "BACK", Kind: "back"}
+	b, p := newBrain(), newPolicy(1, 0)
+	p.down = true
+	b.see(&observation{Controller: "Home"}, []*control{{Name: "list"}})
+	b.see(top, []*control{&scroll, home})
+	b.see(&observation{Controller: "List", Sig: "end"}, []*control{{Name: "z"}})
+	for _, k := range []string{controlKey("Home", "list"), controlKey("List", scroll.Name), controlKey("List", "BACK")} {
+		b.tried[k] = true
+	}
+	b.led("Home", "list", "List")
+	b.led("List", "BACK", "Home")
+	b.led("List", scroll.Name, "List")
+	for i := range maxMissed - 1 {
+		if got, _ := p.choose(b, top, []*control{home, &scroll}, false); got == nil || got.Kind != "scroll" {
+			t.Fatalf("visit %d: chose %+v, not the way down to z", i+1, got)
+		}
+	}
+	b.tried[controlKey("List", "z")] = true
+	if b.elsewhere(top) {
+		t.Error("nothing is left further down")
 	}
 }
 

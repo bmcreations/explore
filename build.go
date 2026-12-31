@@ -15,13 +15,14 @@ import (
 // builder compiles the library once per version of its sources. The file name
 // carries their hash, so an upgrade never loads an old library.
 type builder struct {
-	src, out string
-	mu       sync.Mutex
+	src, out, ext string
+	mu            sync.Mutex
 }
 
-func newBuilder(src, out string) *builder { return &builder{src: src, out: out} }
+func newBuilder(src, out, ext string) *builder { return &builder{src: src, out: out, ext: ext} }
 
-func (b *builder) dylib() (string, error) {
+// lib is a file for iOS, and a directory of them for Android.
+func (b *builder) lib() (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	files, _ := filepath.Glob(filepath.Join(b.src, "*"))
@@ -35,7 +36,7 @@ func (b *builder) dylib() (string, error) {
 		fmt.Fprintf(h, "%s %d\n", filepath.Base(f), len(c))
 		h.Write(c)
 	}
-	path := filepath.Join(b.out, "explore-"+hex.EncodeToString(h.Sum(nil))[:12]+".dylib")
+	path := filepath.Join(b.out, "explore-"+hex.EncodeToString(h.Sum(nil))[:12]+b.ext)
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}
@@ -43,7 +44,8 @@ func (b *builder) dylib() (string, error) {
 		return "", err
 	}
 	tmp := path + ".tmp"
-	defer os.Remove(tmp)
+	os.RemoveAll(tmp)
+	defer os.RemoveAll(tmp)
 	out, err := exec.Command("/bin/sh", filepath.Join(b.src, "build.sh"), tmp).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("building the library: %v: %s", err, compilerErrors(string(out)))
