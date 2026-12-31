@@ -161,13 +161,14 @@ static NSString *labelOf(UIView *v) {
 // Every text, identifier and class inside v and what VoiceOver would say, so a
 // row reading "Remove" with "Deletes your account" under it is judged on both.
 static const NSUInteger kMostText = 4000, kMostTexts = 200;
+static const int kDeepest = 40;
 typedef struct {
     __unsafe_unretained NSMutableOrderedSet<NSString *> *texts, *ids, *classes;
     BOOL cut;
 } Said;
 static void say(NSMutableOrderedSet *to, NSString *s) { if (s.length) [to addObject:s]; }
 static void hear(UIView *v, int depth, Said *to) {
-    if (depth > 40 || to->texts.count > kMostTexts) {
+    if (depth > kDeepest || to->texts.count > kMostTexts) {
         to->cut = YES;
         return;
     }
@@ -186,9 +187,10 @@ static NSString *upTo(NSString *s, NSUInteger most, BOOL *cut) {
     return [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:most].location];
 }
 
+// As deep as hear goes: a control with more in it than that is never pressed.
 static UISwitch *switchIn(UIView *v, int depth) {
+    if (depth > kDeepest) return nil;
     if (kindOf(v)->toggle) return (UISwitch *)v;
-    if (depth > 6) return nil;
     for (UIView *c in v.subviews) {
         UISwitch *s = switchIn(c, depth + 1);
         if (s) return s;
@@ -200,9 +202,25 @@ static BOOL inert(UIView *v) {
     const Kind *k = kindOf(v);
     return k->inert || (k->text && !((UITextView *)v).editable) || (k->cell && switchIn(v, 0)); // the switch itself is the control
 }
+// Whether a recogniser of class c is there for the app's own taps: a plain one,
+// or a subclass that doesn't come with iOS. UIKit, SwiftUI and WebKit put
+// subclasses of their own on views that nobody means to be pressed.
+static BOOL tapClass(Class c) {
+    if (c == UITapGestureRecognizer.class) return YES;
+    if (![c isSubclassOfClass:UITapGestureRecognizer.class]) return NO;
+    static CFMutableDictionaryRef known;
+    if (!known) known = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    const void *was;
+    if (CFDictionaryGetValueIfPresent(known, (__bridge const void *)c, &was)) return was != NULL;
+    const char *image = NULL;
+    for (Class k = c; k && !image; k = class_getSuperclass(k)) image = class_getImageName(k); // one made at run time has none
+    BOOL ours = image && !strstr(image, "/System/Library/") && !strstr(image, "/usr/lib/");
+    CFDictionarySetValue(known, (__bridge const void *)c, ours ? (const void *)1 : NULL);
+    return ours;
+}
 static BOOL hasTap(UIView *v) {
     for (UIGestureRecognizer *g in v.gestureRecognizers)
-        if (g.enabled && g.class == UITapGestureRecognizer.class) return YES;
+        if (g.enabled && tapClass(g.class)) return YES;
     return NO;
 }
 static BOOL related(UIView *a, UIView *b) { return a && b && ([a isDescendantOfView:b] || [b isDescendantOfView:a]); }

@@ -239,34 +239,40 @@ func (c *loupeClient) decline(ctx context.Context, who caller, target string) (b
 	if !strings.HasPrefix(target, "sim:") { // Android names no app in the tree, so a Cancel there may be the app's
 		return false, nil
 	}
-	labels := labelsOf(doc)
+	nodes := promptNodes(doc)
 	for _, text := range dismissals {
-		if labels[text] && c.tapText(ctx, who, target, text) == nil {
+		if n := nodes[text]; n != nil && c.tapNode(ctx, who, target, n, text) == nil {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// labelsOf returns every text and description on the screen when what is in
-// front is iOS itself, and nothing when it is an app: an app's own OK or Cancel
-// is not a prompt to decline. Loupe names the app in front in the first node
-// and leaves it blank for iOS.
-func labelsOf(doc *uiDoc) map[string]bool {
-	seen := map[string]bool{}
+// promptNodes returns what is on the screen by its text and description when
+// what is in front is iOS itself, and nothing when it is an app: an app's own OK
+// or Cancel is not a prompt to decline. Loupe names the app in front in the first
+// node and leaves it blank for iOS. Of several with the same words the last
+// counts, which is on top.
+func promptNodes(doc *uiDoc) map[string]*uiNode {
+	seen := map[string]*uiNode{}
 	if len(doc.Nodes) == 0 || strings.TrimSpace(doc.Nodes[0].Text) != "" {
 		return seen
 	}
 	for _, f := range everything(doc) {
-		seen[f.Text], seen[f.Desc] = true, true
+		if f.Bounds[2] > f.Bounds[0] && f.Bounds[3] > f.Bounds[1] {
+			seen[f.Text], seen[f.Desc] = f.uiNode, f.uiNode
+		}
 	}
 	return seen
 }
 
-// tapText taps the one node with exactly this text, never a coordinate.
-func (c *loupeClient) tapText(ctx context.Context, who caller, target, text string) error {
-	return c.call(ctx, who, "POST", "/api/input", url.Values{"target": {target}},
-		map[string]any{"action": "tap", "match": map[string]any{"text": text}}, nil)
+// tapNode taps the middle of n, which loupe refuses unless something that reads
+// text is still there. Matching by text alone would find it anywhere on the
+// screen, so once the prompt was gone a button of the app could take the tap.
+func (c *loupeClient) tapNode(ctx context.Context, who caller, target string, n *uiNode, text string) error {
+	b := n.Bounds
+	return c.call(ctx, who, "POST", "/api/input", url.Values{"target": {target}}, map[string]any{"action": "tap",
+		"x": (b[0] + b[2]) / 2, "y": (b[1] + b[3]) / 2, "expect": map[string]any{"text": text}}, nil)
 }
 
 func (c *loupeClient) register(listen, name, secret string) error {

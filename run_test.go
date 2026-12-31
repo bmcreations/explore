@@ -42,6 +42,7 @@ type world struct {
 	tapped   []string
 	prompt   map[string]bool // target -> an iOS prompt is up
 	stubborn bool            // the prompt ignores taps
+	fleeting bool            // the prompt closes between a look and the tap, over an app button with the same words
 	stalled  int             // presses made by the time the stalled one was done
 	garbage  bool
 	late     bool
@@ -93,21 +94,31 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 		w.mu.Unlock()
 	})
 	mux.HandleFunc("GET /api/ui", func(rw http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(rw, `{"nodes":[{"class":"Application","text":%q,"children":[{"text":"Allow Once"},{"text":"Don’t Allow"}]}]}`, w.front)
+		fmt.Fprintf(rw, `{"nodes":[{"class":"Application","text":%q,"children":[{"text":"Allow Once","bounds":[100,500,300,560]},{"text":"Don’t Allow","bounds":[100,600,300,660]}]}]}`, w.front)
 	})
 	mux.HandleFunc("POST /api/input", func(rw http.ResponseWriter, r *http.Request) {
 		target := r.URL.Query().Get("target")
 		var b struct {
 			Action, Package string
 			With            []string
-			Match           struct{ Text string }
+			X, Y            int
+			Match, Expect   struct{ Text string }
 		}
 		json.NewDecoder(r.Body).Decode(&b)
 		if b.Action == "tap" {
 			w.mu.Lock()
-			w.tapped = append(w.tapped, b.Match.Text)
+			defer w.mu.Unlock()
 			w.prompt[target] = w.stubborn
-			w.mu.Unlock()
+			at := b.Match.Text
+			if b.X >= 100 && b.X < 300 && b.Y >= 600 && b.Y < 660 && !w.fleeting {
+				at = "Don’t Allow"
+			}
+			if b.Expect.Text != "" && b.Expect.Text != at {
+				rw.WriteHeader(http.StatusConflict)
+				io.WriteString(rw, `{"error":"something else is there","code":"expectMismatch"}`)
+				return
+			}
+			w.tapped = append(w.tapped, at)
 			return
 		}
 		if w.android != nil {
@@ -726,6 +737,52 @@ func TestAStoppedRunIssuesNothing(t *testing.T) {
 	out, err := w.decide(&observation{Active: true, Controller: "Home", Controls: []control{{Name: "a", Kind: "view"}}}, "launch")
 	if out != nil || err != errStopped || r.issued != 0 {
 		t.Errorf("%+v, %v, %d issued", out, err, r.issued)
+	}
+}
+
+func TestAPromptThatClosesByItselfLeavesNoTap(t *testing.T) {
+	app := map[string]screen{"Home": {"photos": "?", "about": "About"}, "About": {"ok": "Home"}}
+	w := newWorld(t, `{"controllers":[]}`, app)
+	w.fleeting = true
+	st, _ := w.finish(w.start(runBody("")))
+	if len(w.tapped) != 0 || w.pressed("About/ok") != 1 || st.Reason != "nothing left to press" {
+		t.Errorf("the app got %q, presses %v, %q", w.tapped, w.presses, st.Reason)
+	}
+}
+
+func TestAPressWaitsForAClaimCheck(t *testing.T) {
+	_, log := io.Pipe()
+	r := newRun("x", runRequest{Targets: []string{simA}, Steps: 10}, caller{}, &appFile{}, nil, "explore", defaultTimings, log)
+	w := r.walkers[0]
+	sent := make(chan string, 1)
+	w.conn = &agentConn{write: func(b []byte) error { sent <- string(b); return nil }}
+	checked := func(at time.Time) {
+		r.mu.Lock()
+		w.checked = at
+		r.mu.Unlock()
+	}
+	done := make(chan error, 1)
+	send := func() { done <- w.send(reply{Op: "press"}) }
+
+	// The process stalled after the press was chosen.
+	checked(time.Now().Add(-2 * time.Second))
+	go send()
+	select {
+	case m := <-sent:
+		t.Fatalf("sent %s on an old check", m)
+	case <-time.After(50 * time.Millisecond):
+	}
+	checked(time.Now())
+	if err := <-done; err != nil || len(sent) != 1 {
+		t.Errorf("%v, %d sent after a new check", err, len(sent))
+	}
+
+	<-sent
+	checked(time.Now().Add(-2 * time.Second))
+	go send()
+	r.stop("test")
+	if err := <-done; err != errStopped || len(sent) != 0 {
+		t.Errorf("%v, %d sent after the run stopped", err, len(sent))
 	}
 }
 

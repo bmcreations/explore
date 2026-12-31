@@ -142,7 +142,7 @@ func TestLive(t *testing.T) {
 		wants := []string{"About", "Version", "Shop", "Website", "Location", "Ask", "cancelled", "Later", "Crash"}
 		switch {
 		case ios && hook:
-			wants = append(wants, "Traps", "Plain card", "Overlay", "url declined", "notifications declined", "auth declined", "Sure", "never mind")
+			wants = append(wants, "Traps", "Plain card", "Own recogniser", "Overlay", "url declined", "notifications declined", "auth declined", "Sure", "never mind")
 		case ios:
 			wants = append(wants, "Traps", "Overlay", "notifications declined", "Face", "Sure", "never mind")
 		default:

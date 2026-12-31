@@ -67,11 +67,8 @@ With the hook on iOS:
   fast walks of Firefox, 2.7% of 1,520 screens looked different a second later.
 - A control that takes longer than 1.5 s to settle is reported with `timeout`
   and the walk goes on. From outside that is 5 s.
-- A prompt that closes by itself just as explore declines it leaves that tap to
-  the app, where it could press a button with the same words (OK, Cancel, Close,
-  Not Now).
-- A view whose only gesture recogniser is a subclass of `UITapGestureRecognizer` is
-  never pressed ([#2](https://github.com/bmcreations/explore/issues/2)).
+- A view is pressed for its gesture recogniser only when that is a
+  `UITapGestureRecognizer`, or a subclass of it that the app brings.
 
 With the hook on Android:
 
@@ -88,6 +85,8 @@ Both ways:
 - On Android a row that its list's top or bottom edge cuts off is not pressed while
   it shows less text than the whole rows around it, since the missing text may be
   what says what it does. A card cut off at the side is pressed.
+- If an iOS prompt closes by itself just as explore declines it, an app button in
+  the same spot with the same words (OK, Cancel, Close, Not Now) takes that tap.
 - A prompt that arrives late can be recorded against the control pressed
   after the one that caused it. That control gets one more try.
 - A control that was on a screen once can go away. When nothing else there is
