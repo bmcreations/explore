@@ -892,3 +892,53 @@ func TestRequestsAreChecked(t *testing.T) {
 		t.Errorf("no credentials answered %d", resp.StatusCode)
 	}
 }
+
+func TestStepsComeInPages(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"list": "List"}, "List": {"row": "Home"}})
+	id := w.start(runBody(""))
+	_, all := w.finish(id)
+	var got []step
+	for more := true; more; {
+		var page struct {
+			Steps []step
+			More  bool
+		}
+		w.call("GET", fmt.Sprintf("/v1/runs/%s/steps?after=%d&limit=1", id, len(got)), "", &page)
+		if len(page.Steps) != 1 {
+			t.Fatalf("a page of %d steps after %d", len(page.Steps), len(got))
+		}
+		got, more = append(got, page.Steps...), page.More
+	}
+	if len(all) < 2 || len(got) != len(all) || got[len(got)-1].N != all[len(all)-1].N {
+		t.Errorf("%d steps in pages, %d at once", len(got), len(all))
+	}
+	if code := w.call("GET", "/v1/runs/"+id+"/steps?limit=0", "", nil); code != http.StatusBadRequest {
+		t.Errorf("limit=0 answered %d", code)
+	}
+}
+
+func TestARunReadsTheCallersProject(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {}})
+	repo := t.TempDir()
+	path := filepath.Join(repo, projectFile)
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, []byte(`{"packages":["a.b"],"controllers":["Checkout"]}`), 0o644)
+	req, _ := http.NewRequest("POST", w.srv.URL+"/v1/runs", strings.NewReader(runBody("")))
+	req.Header.Set("X-Loupe-Proxy-Secret", "sec")
+	req.Header.Set("X-Loupe-Agent", "claude")
+	req.Header.Set("X-Loupe-Session", "s1")
+	req.Header.Set("X-Loupe-Cwd", repo)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var st runStatus
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.AppFiles) != 2 || st.AppFiles[1] != path {
+		t.Errorf("answered %d, having read %v; want %s too", resp.StatusCode, st.AppFiles, path)
+	}
+	w.finish(st.ID)
+}

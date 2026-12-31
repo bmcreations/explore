@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -119,7 +120,7 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "send X-Loupe-Agent and X-Loupe-Session: the run holds each device under your claim")
 		return
 	}
-	app, err := s.cfg.Apps.load(req.Package, req.Hook && strings.HasPrefix(req.Targets[0], "sim:"))
+	app, err := s.cfg.Apps.load(req.Package, req.Project, r.Header.Get("X-Loupe-Cwd"), req.Hook && strings.HasPrefix(req.Targets[0], "sim:"))
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -207,11 +208,25 @@ func (s *server) getSteps(w http.ResponseWriter, r *http.Request, x *run) {
 		}
 		after = n
 	}
+	limit := math.MaxInt
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			fail(w, http.StatusBadRequest, "limit is the most steps to send, at least 1")
+			return
+		}
+		limit = n
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	steps := x.stepsAfter(ctx, after)
 	st := x.status()
-	writeJSON(w, http.StatusOK, map[string]any{"steps": steps, "status": st.Status, "reason": st.Reason})
+	// loupe's CLI and MCP tool cut an answer at 64 KiB, about 90 steps.
+	more := len(steps) > limit
+	if more {
+		steps = steps[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"steps": steps, "more": more, "status": st.Status, "reason": st.Reason})
 }
 
 func (s *server) continueRun(w http.ResponseWriter, r *http.Request, x *run) {

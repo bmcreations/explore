@@ -1,15 +1,24 @@
 # API
 
-Call it through loupe at `https://<loupe>/api/ext/explore/`, with loupe's token
-and the `X-Loupe-Agent` and `X-Loupe-Session` that hold the devices' claims.
-Errors are `{"error": "..."}`.
+There are three ways to make a call. All go through loupe and get the same answer.
+
+| From | A call | Who holds the claim |
+|---|---|---|
+| CLI | `loupe ext call explore v1/runs -method POST -body '{...}'` | `LOUPE_SESSION`, which must be set, and `LOUPE_AGENT` (`cli` by default) |
+| MCP | `call_extension` with `{"name": "explore", "path": "v1/runs", "method": "POST", "body": "{...}"}` | `loupe mcp`'s own session |
+| HTTP | `POST https://<loupe>/api/ext/explore/v1/runs` with loupe's token as `Authorization: Bearer` | the `X-Loupe-Agent` and `X-Loupe-Session` headers, both needed |
+
+The claim on each device must be yours or free. The CLI and the MCP tool print
+the status and content type above the body, and cut a body at 64 KiB. Steps are
+about 700 bytes each, so ask for them with `limit=50`, and fetch a long replay over
+HTTP. Errors are `{"error": "..."}`.
 
 | Call | What it does |
 |---|---|
-| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a device is held by someone else, marked hands off, just touched by a person, or in another run. 422 when the app has no app file. |
+| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a device is held by someone else, marked hands off, just touched by a person, or in another run. 422 when the app has no [app file](app-file.md). |
 | `GET /v1/runs` | The last 20 runs, oldest first. |
 | `GET /v1/runs/{id}` | One run's status. |
-| `GET /v1/runs/{id}/steps?after=<n>` | Steps past number `n`. Waits up to 25 s for one. |
+| `GET /v1/runs/{id}/steps?after=<n>&limit=<m>` | Steps past number `n`, at most `m` of them, or all without `limit`. Waits up to 25 s for one. `more` is true when `limit` left some out. |
 | `GET /v1/runs/{id}/replay` | What a finished run pressed, as the body of a new run. See [Replaying a run](#replaying-a-run). |
 | `POST /v1/runs/{id}/continue` | `{"step": n}` lets a held step go. |
 | `DELETE /v1/runs/{id}` | Stops a run. |
@@ -20,13 +29,14 @@ Errors are `{"error": "..."}`.
 |---|---|---|
 | `target` or `targets` | | One device, or up to eight of one platform that share one map: `sim:<udid>` or `avd:<name>`. |
 | `package` | | The app's bundle ID or Android package. It must be installed. |
-| `hook` | false | Load the library into the app and work from inside it. On Android the app must be debuggable. See the README. |
+| `project` | the folder `loupe ext call` runs in | The app's repo, to read its [app file](app-file.md#where-to-put-it) from. A full path, or with `loupe ext call` a relative one. 422 when you name one whose file is missing or is for other apps. |
+| `hook` | false | Load a library into the app and work from inside it. On Android the app must be debuggable. See [Modes](modes.md#from-outside-or-with-the-hook). |
 | `steps` | 400 | Step budget across all devices, at most 20000. Launches, relaunches and changes the app makes by itself don't count towards it. |
 | `seconds` | 300 | Time limit from the moment every device is ready, at most 3600. |
 | `warmupMs` | 3000 | From launch to the first look, at most 60000. |
 | `seed` | 1 | Varies the order of presses. |
 | `switches` | false | Press switches too. They can change saved settings. |
-| `fast` | false | On a simulator with `hook`, skip animations, the keyboard and web pages. See the README. |
+| `fast` | false | On a simulator with `hook`, skip animations, the keyboard and web pages. See [Modes](modes.md#fast). |
 | `headless` | false | On a simulator with `hook` and `fast`, also stop drawing the app. Its screen stays black. |
 | `wipe` | false | On a simulator with `hook`, empty the app's data before the first launch. |
 | `holdOnNew` | false | Pause on each state seen for the first time. |
@@ -38,11 +48,13 @@ Errors are `{"error": "..."}`.
 ```json
 {"id": "20260102-150405-a1b2c3", "status": "stopped", "reason": "step budget",
  "package": "com.example.app", "targets": ["sim:<udid>"],
+ "appFiles": ["/path/to/repo/.loupe/explore.json"],
  "steps": 201, "states": 41, "looks": 99, "controllers": 15, "timeouts": 2, "missed": 0,
  "elapsedMs": 90293, "skipped": [], "boundaries": []}
 ```
 
 - `status` is `starting`, `running` or `stopped`, and `reason` says why it stopped.
+- `appFiles` lists the files that said what to leave alone.
 - `states` counts distinct pairs of a `controller`, as in the steps below, and
   reachable controls, known by their accessibility identifiers. Text, list
   contents and switch positions don't make a new one, except on a screen where no

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // packageRe is what a bundle ID or an Android package may contain. It also keeps a package name from
@@ -37,66 +38,141 @@ type appFile struct {
 	// IdleQueues are dispatch queues that never run in fast mode, by how their
 	// label starts. They are for work no screen depends on, like a log file.
 	IdleQueues []string `json:"idleQueues"`
+	// Packages are the bundle IDs and Android packages a repo's file is for. Any
+	// other app file has its app in its name.
+	Packages []string `json:"packages"`
 
-	byController bool // which of Controllers and Screens this run goes by
+	byController bool     // which of Controllers and Screens this run goes by
+	from         []string // the files this was read from
 }
 
 type appFiles struct{ dirs []string }
 
-// load merges the package's file from every directory, so your own file adds
-// to a shipped one and can't loosen it. Controllers or Screens must be there,
-// whichever this kind of run goes by: the other would silently guard nothing.
-func (a appFiles) load(pkg string, byController bool) (*appFile, error) {
+// projectFile is a repo's app file. Loupe's extensions share .loupe, so a repo
+// has one place for all of them.
+const projectFile = ".loupe/explore.json"
+
+// load merges the package's file from every directory and from the project, so
+// each adds to the others and none can loosen another. The project is the
+// directory the caller names or, when they name none, the one they called from.
+// Only a named one has to have a file for the package. Controllers or Screens
+// must be in every file, whichever this kind of run goes by: the other would
+// silently guard nothing.
+func (a appFiles) load(pkg, project, cwd string, byController bool) (*appFile, error) {
 	if !packageRe.MatchString(pkg) {
 		return nil, fmt.Errorf("package %q is not a bundle ID or an Android package", pkg)
 	}
-	var out *appFile
+	from := project
+	if !filepath.IsAbs(from) { // also when it is empty
+		from = filepath.Join(cwd, from)
+	}
+	if project != "" && !filepath.IsAbs(from) {
+		return nil, fmt.Errorf("project %q must be a full path: only loupe ext call says which directory it runs in", project)
+	}
 	needs, what := "screens", "screens"
 	if byController {
 		needs, what = "controllers", "view controllers"
 	}
-	for _, dir := range a.dirs {
-		path := filepath.Join(dir, pkg+".json")
-		b, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		var f appFile
-		dec := json.NewDecoder(strings.NewReader(string(b)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&f); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
+	out := &appFile{byController: byController}
+	add := func(path string, f *appFile) error {
 		if byController && f.Controllers == nil || !byController && f.Screens == nil {
-			return nil, fmt.Errorf(`%s: %q is missing, and this run goes by it; write [] if there is nothing to leave alone`, path, needs)
-		}
-		for _, e := range slices.Concat(f.Controllers, f.Screens, f.Controls) {
-			if strings.TrimSpace(e) == "" {
-				return nil, fmt.Errorf("%s: an empty entry would match everything", path)
-			}
-		}
-		for _, q := range f.IdleQueues {
-			if strings.TrimSpace(q) == "" || strings.ContainsAny(q, ",\x00") {
-				return nil, fmt.Errorf("%s: %q can't be an idle queue: write the start of its label, without a comma", path, q)
-			}
-		}
-		if out == nil {
-			out = &appFile{byController: byController}
+			return fmt.Errorf(`%s: %q is missing, and this run goes by it; write [] if there is nothing to leave alone`, path, needs)
 		}
 		out.Controllers = append(out.Controllers, f.Controllers...)
 		out.Screens = append(out.Screens, f.Screens...)
 		out.Controls = append(out.Controls, f.Controls...)
 		out.AppGroups = append(out.AppGroups, f.AppGroups...)
 		out.IdleQueues = append(out.IdleQueues, f.IdleQueues...)
+		out.from = append(out.from, path)
+		return nil
 	}
-	if out == nil {
-		return nil, fmt.Errorf("no app file for %s: write %s with the %s explore must leave alone in %q",
-			pkg, filepath.Join(a.dirs[len(a.dirs)-1], pkg+".json"), what, needs)
+	for _, dir := range a.dirs {
+		path := filepath.Join(dir, pkg+".json")
+		f, err := readAppFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil {
+			if err := add(path, f); err != nil {
+				return nil, err
+			}
+		}
+	}
+	missing := ""
+	if filepath.IsAbs(from) {
+		path, f, err := findProject(from, pkg)
+		switch {
+		case err != nil:
+			return nil, err
+		case f != nil:
+			if err := add(path, f); err != nil {
+				return nil, err
+			}
+		case path != "":
+			missing = fmt.Sprintf("%s doesn't have %s in its packages", path, pkg)
+		case project != "":
+			missing = fmt.Sprintf("no %s in %s or above it in its repo", projectFile, from)
+		}
+	}
+	if missing != "" && (project != "" || len(out.from) == 0) {
+		return nil, errors.New(missing)
+	}
+	if len(out.from) == 0 {
+		return nil, fmt.Errorf("no app file for %s: write %s in the app's repo, or %s, with the %s explore must leave alone in %q",
+			pkg, projectFile, filepath.Join(a.dirs[len(a.dirs)-1], pkg+".json"), what, needs)
 	}
 	return out, nil
+}
+
+// readAppFile returns nil when there is no such file.
+func readAppFile(path string) (*appFile, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	if err != nil { // what can't be read may block something
+		return nil, err
+	}
+	f := &appFile{}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(f); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, e := range slices.Concat(f.Controllers, f.Screens, f.Controls) {
+		if strings.TrimSpace(e) == "" {
+			return nil, fmt.Errorf("%s: an empty entry would match everything", path)
+		}
+	}
+	for _, q := range f.IdleQueues {
+		if strings.TrimSpace(q) == "" || strings.ContainsAny(q, ",\x00") {
+			return nil, fmt.Errorf("%s: %q can't be an idle queue: write the start of its label, without a comma", path, q)
+		}
+	}
+	return f, nil
+}
+
+// findProject returns the nearest project file for the package, looking in dir
+// and then upwards to the top of its repo. When the only ones there are for
+// other apps, it returns the path of the nearest and no file.
+func findProject(dir, pkg string) (string, *appFile, error) {
+	other := ""
+	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
+		path := filepath.Join(dir, projectFile)
+		f, err := readAppFile(path)
+		if err != nil {
+			return "", nil, err
+		}
+		if f != nil && slices.Contains(f.Packages, pkg) {
+			return path, f, nil
+		}
+		if f != nil && other == "" {
+			other = path
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil || dir == filepath.Dir(dir) {
+			return other, nil, nil
+		}
+	}
 }
 
 // blockedController returns what is on screen that the file names.

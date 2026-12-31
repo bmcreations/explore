@@ -41,16 +41,16 @@ func TestAppFiles(t *testing.T) {
 		if body != "" {
 			write(shipped, pkg, body)
 		}
-		if _, err := files.load(pkg, true); err == nil {
+		if _, err := files.load(pkg, "", "", true); err == nil {
 			t.Errorf("%s: loaded", pkg)
 		}
 	}
-	if _, err := files.load("../shipped/none", true); err == nil || !strings.Contains(err.Error(), "bundle ID") {
+	if _, err := files.load("../shipped/none", "", "", true); err == nil || !strings.Contains(err.Error(), "bundle ID") {
 		t.Errorf("a path passed for a package: %v", err)
 	}
 	write(shipped, "a.b", `{"controllers":["Checkout"],"controls":["Import"],"idleQueues":["log"]}`)
 	write(mine, "a.b", `{"controllers":["Wallet"],"appGroups":["group.a"],"idleQueues":["trace"]}`)
-	f, err := files.load("a.b", true)
+	f, err := files.load("a.b", "", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,20 +213,116 @@ func TestNumbersAreCheckedWhenTheAppFileHasOne(t *testing.T) {
 
 func TestYourAppFilesAreReadInEveryInstall(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	mine := filepath.Join(defaultDataDir(), "apps")
-	if err := os.MkdirAll(mine, 0o755); err != nil {
-		t.Fatal(err)
+	write := func(dir, controller string) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "com.example.app.json"), []byte(`{"controllers":["`+controller+`"]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(mine, "com.example.app.json"), []byte(`{"controllers":["Checkout"]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(yourAppsDir(), "Checkout")
+	write(filepath.Join(defaultDataDir(), "apps"), "Wallet") // where they used to go
 	for _, dataDir := range []string{defaultDataDir(), t.TempDir()} {
-		f, err := appFiles{dirs: appDirs(t.TempDir(), dataDir)}.load("com.example.app", true)
+		files := appFiles{dirs: appDirs(t.TempDir(), dataDir)}
+		f, err := files.load("com.example.app", "", "", true)
 		if err != nil {
 			t.Fatalf("data in %s: %v", dataDir, err)
 		}
-		if len(f.Controllers) != 1 || f.Controllers[0] != "Checkout" {
+		if !slices.Equal(f.Controllers, []string{"Wallet", "Checkout"}) {
 			t.Errorf("data in %s: controllers %v", dataDir, f.Controllers)
+		}
+		if _, err := files.load("no.file", "", "", true); err == nil || !strings.Contains(err.Error(), yourAppsDir()) {
+			t.Errorf("data in %s: a missing file is asked for elsewhere: %v", dataDir, err)
+		}
+	}
+}
+
+func TestEveryAppFileNamesWhatTheRunGoesBy(t *testing.T) {
+	mine, repo := t.TempDir(), t.TempDir()
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(mine, "a.b.json"), `{"screens":["Wallet"],"controllers":["Wallet"]}`)
+	files := appFiles{dirs: []string{mine}}
+	for _, c := range []struct {
+		body         string
+		hook, refuse bool
+	}{
+		{`{"packages":["a.b"],"controllers":["Checkout"]}`, true, false},
+		{`{"packages":["a.b"],"controllers":["Checkout"]}`, false, true},
+		{`{"packages":["a.b"],"screens":["Checkout"]}`, false, false},
+		{`{"packages":["a.b"],"screens":["Checkout"]}`, true, true},
+	} {
+		write(filepath.Join(repo, projectFile), c.body)
+		if _, err := files.load("a.b", repo, "", c.hook); (err != nil) != c.refuse {
+			t.Errorf("%s, hook %v: %v", c.body, c.hook, err)
+		}
+	}
+}
+
+func TestAProjectKeepsItsOwnAppFile(t *testing.T) {
+	mine, root := t.TempDir(), t.TempDir()
+	repo := filepath.Join(root, "repo")
+	deep, tool := filepath.Join(repo, "Sources", "Shop"), filepath.Join(repo, "Tool")
+	write := func(path, body string) string {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, dir := range []string{deep, filepath.Join(repo, ".git")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := write(filepath.Join(mine, "a.b.json"), `{"controllers":["Wallet"]}`)
+	other := write(filepath.Join(mine, "c.d.json"), `{"controllers":["Wallet"]}`)
+	shared := write(filepath.Join(repo, projectFile), `{"packages":["a.b","a.b.debug"],"controllers":["Checkout"]}`)
+	tools := write(filepath.Join(tool, projectFile), `{"packages":["a.tool"],"controllers":["Checkout"]}`)
+	write(filepath.Join(root, projectFile), `{"packages":["outside.repo"],"controllers":["Checkout"]}`)
+	files := appFiles{dirs: []string{mine}}
+
+	for _, c := range []struct {
+		name, pkg, project, cwd string
+		want                    []string // nil when refused
+	}{
+		{"called from the repo", "a.b", "", repo, []string{own, shared}},
+		{"called from inside it", "a.b", "", deep, []string{own, shared}},
+		{"another build of the app", "a.b.debug", "", deep, []string{shared}},
+		{"called from elsewhere", "a.b", "", mine, []string{own}},
+		{"over MCP, which sends no directory", "a.b", "", "", []string{own}},
+		{"named", "a.b", repo, "", []string{own, shared}},
+		{"named from elsewhere", "a.b", repo, mine, []string{own, shared}},
+		{"named by a relative path", "a.b", "repo", root, []string{own, shared}},
+		{"an app with its own folder", "a.tool", "", tool, []string{tools}},
+		{"past the file of another app", "a.b", "", tool, []string{own, shared}},
+		{"another app, from the repo", "c.d", "", repo, []string{other}},
+		{"another app with no file, from the repo", "e.f", "", repo, nil},
+		{"another app, naming the repo", "c.d", repo, "", nil},
+		{"a relative path from nowhere", "a.b", "repo", "", nil},
+		{"named, with no file", "a.b", mine, repo, nil},
+		{"a file above the repo", "outside.repo", "", deep, nil},
+	} {
+		f, err := files.load(c.pkg, c.project, c.cwd, true)
+		if c.want == nil {
+			if err == nil {
+				t.Errorf("%s: read %v", c.name, f.from)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		} else if !slices.Equal(f.from, c.want) || len(f.Controllers) != len(c.want) {
+			t.Errorf("%s: read %v blocking %v, want %v", c.name, f.from, f.Controllers, c.want)
 		}
 	}
 }
