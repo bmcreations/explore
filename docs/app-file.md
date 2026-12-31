@@ -1,11 +1,11 @@
 # Protect your app
 
 Explore presses whatever it finds, so it won't start until you have said what it
-must leave alone. Write
-`~/Library/Application Support/loupe/explore/apps/<bundle id>.json`:
+must leave alone. In the app's repo, write `.loupe/explore.json`:
 
 ```json
 {
+  "packages": ["com.example.app", "com.example.app.debug"],
   "controllers": ["Checkout", "DeleteAccount"],
   "controls": ["placeOrderButton"],
   "appGroups": ["group.com.example.app"]
@@ -14,6 +14,7 @@ must leave alone. Write
 
 | Field | What it does | An entry matches |
 |---|---|---|
+| `packages` | The apps the file is for. Needed in a repo. | The exact bundle ID. |
 | `controllers` | Nothing is pressed on these screens. Required; `[]` means there are none. | Any view controller whose class name contains it. |
 | `controls` | These are never pressed. | A control when its class name, text or accessibility identifier, or that of anything inside it, contains it. |
 | `appGroups` | `wipe` empties these containers along with the app's own. | The exact group. |
@@ -21,6 +22,38 @@ must leave alone. Write
 Matching is case sensitive. When a blocked screen appears, explore goes back to the
 app's first screen, relaunching if that isn't enough, and doesn't press the
 control that led there again.
+
+## Where to put it
+
+| Place | When explore reads it |
+|---|---|
+| `.loupe/explore.json` in the app's repo | For a run started with `loupe ext call` in the repo or a folder inside it, or one that names the repo in `project`. |
+| `~/Library/Application Support/loupe/explore/apps/<bundle id>.json` | For every run of that app on this Mac. The name says which app, so it needs no `packages`. |
+| [`apps/`](../apps) in explore | For every run. These ship with explore. |
+
+Keep it in the repo so that it is reviewed with the code and your team shares it.
+Explore looks in the folder first and then in each one above it, up to the top of the
+repo, and uses the nearest that lists the app. A repo with several apps can keep one
+`.loupe/explore.json` in each app's folder.
+
+To start a run from somewhere else, name the repo:
+
+```sh
+loupe ext call explore v1/runs -method POST \
+  -body '{"target":"sim:<udid>","package":"com.example.app","project":"/path/to/repo"}'
+```
+
+A `project` whose file is missing or doesn't list the app is refused. Over MCP and
+plain HTTP, always send `project` as a full path, since loupe doesn't know which
+folder you are in.
+
+Files from all three places are merged, so one can add to another and can't loosen it.
+**If the app has a file in more than one place, a run that misses the repo's still
+starts, with fewer blocks.** Check `appFiles` in the run's status, which lists the
+files it read.
+
+Files in `~/Library/Caches/loupe/explore/apps/`, where explore first kept them, are
+still read. Move them, because macOS may empty that folder.
 
 ## What to block
 
@@ -52,21 +85,3 @@ The word list is English only and can't know that a button saying "Confirm" cost
 money. Your file is the real guard. Explore can't tell a debug build from any other.
 
 A run's `skipped` lists every control it left alone and why.
-
-## Files that ship with explore
-
-Files in [`apps/`](../apps) are merged with yours, so your file can add to one and
-can't loosen it.
-
-## Keep it with your app
-
-To review the file with your code and share it with your team, keep it in the app's
-repo and link to it. From the repo:
-
-```sh
-dir="$HOME/Library/Application Support/loupe/explore/apps"
-mkdir -p "$dir" && ln -s "$PWD/explore.json" "$dir/com.example.app.json"
-```
-
-Files in `~/Library/Caches/loupe/explore/apps/`, where explore first kept them, are
-still read. Move them, because macOS may empty that folder.

@@ -37,6 +37,7 @@ type runRequest struct {
 	Target   string   `json:"target"`
 	Targets  []string `json:"targets"` // several simulators sharing one map
 	Package  string   `json:"package"`
+	Project  string   `json:"project"`   // the app's repo, for its app file; default the caller's directory
 	With     []string `json:"with"`      // other extensions to load in the same launch
 	Steps    int      `json:"steps"`     // default 400
 	Seconds  int      `json:"seconds"`   // default 300
@@ -86,6 +87,7 @@ type runStatus struct {
 	Reason      string    `json:"reason,omitempty"`
 	Package     string    `json:"package"`
 	Targets     []string  `json:"targets"`
+	AppFiles    []string  `json:"appFiles"` // the files that say what to leave alone
 	Steps       int       `json:"steps"`
 	States      int       `json:"states"` // distinct state keys
 	Looks       int       `json:"looks"`  // distinct screens counting text and switch positions
@@ -311,7 +313,7 @@ func (r *run) addLocked(s step) step {
 func (r *run) status() runStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st := runStatus{ID: r.id, Status: "starting", Reason: r.reason, Package: r.req.Package, Targets: r.req.Targets,
+	st := runStatus{ID: r.id, Status: "starting", Reason: r.reason, Package: r.req.Package, Targets: r.req.Targets, AppFiles: r.app.from,
 		Steps: len(r.steps), States: len(r.brain.keys), Looks: len(r.brain.sigs), Controllers: len(r.brain.known),
 		Skipped: []skipped{}, Boundaries: []step{}}
 	if !r.started.IsZero() {

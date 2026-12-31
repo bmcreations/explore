@@ -120,7 +120,7 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "send X-Loupe-Agent and X-Loupe-Session: the run holds each simulator under your claim")
 		return
 	}
-	app, err := s.cfg.Apps.load(req.Package)
+	app, err := s.cfg.Apps.load(req.Package, req.Project, r.Header.Get("X-Loupe-Cwd"))
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err.Error())
 		return

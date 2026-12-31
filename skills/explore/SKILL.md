@@ -29,13 +29,17 @@ installing it: `loupe ext add explore -url https://github.com/bmcreations/explor
 
 1. Boot and claim a simulator, and install a simulator build: `boot`, `claim` and
    `install` in either tool. If someone else holds it, use another. Never force it.
-2. The app needs `~/Library/Application Support/loupe/explore/apps/<bundle id>.json`
-   (quote the path, it has a space). Without it a run answers 422.
+2. The app needs `.loupe/explore.json` in its repo. Without it a run answers 422.
+   Send `"project": "<full path of the repo>"` with every run: MCP doesn't pass on your
+   folder. A person who can't add it to the repo can use
+   `~/Library/Application Support/loupe/explore/apps/<bundle id>.json`; then leave
+   `project` out, because a repo named there must have the file.
 
 ```json
-{"controllers": ["Checkout"], "controls": ["placeOrderButton"], "appGroups": []}
+{"packages": ["com.example.app"], "controllers": ["Checkout"], "controls": ["placeOrderButton"], "appGroups": []}
 ```
 
+`packages` are the bundle IDs the file is for: list the debug and release ones.
 `controllers` are screens where nothing is pressed, `controls` single controls. An entry
 matches any name containing it, case sensitive.
 
@@ -47,7 +51,7 @@ own word list is English only and misses a button saying "Confirm".
 ## Run
 
 ```json
-{"target": "sim:<udid>", "package": "com.example.app", "steps": 200, "seconds": 300}
+{"target": "sim:<udid>", "package": "com.example.app", "project": "/path/to/repo", "steps": 200}
 ```
 
 | Goal | Add |
@@ -90,7 +94,7 @@ Then release the simulator with `release`.
 
 | You see | Do |
 |---|---|
-| 422, no app file | Write one, as above |
+| 422, no app file | Check `project` and the file's `packages` first. If there is no file, write one, as above |
 | 409 | Someone holds the simulator, or touched it. Use another or ask |
 | `send X-Loupe-Agent and X-Loupe-Session` | Set `LOUPE_SESSION` |
 | `the app opens on ..., which its app file blocks` | The first screen matches an entry. Narrow it |

@@ -36,22 +36,26 @@ It doesn't work on physical iPhones or on Android.
 loupe ext add explore -url https://github.com/bmcreations/explore
 ```
 
-**2. Say what it must not press.** A run is refused until your app has this file,
-at `~/Library/Application Support/loupe/explore/apps/<bundle id>.json`:
+**2. Say what it must not press.** A run is refused until your app has this file.
+Put it in the app's repo, at `.loupe/explore.json`:
 
 ```json
 {
+  "packages": ["com.example.app"],
   "controllers": ["Checkout", "DeleteAccount"],
   "controls": ["placeOrderButton"]
 }
 ```
 
+`packages` are the bundle IDs it is for, such as your debug and release builds.
 `controllers` are screens where nothing is pressed, and `controls` are single
 buttons or rows. Part of a name is enough. Explore already avoids text such as
 "pay", "send" and "delete", in English only, so your file is the real guard.
-[Protect your app](docs/app-file.md) shows how to find the names.
+[Protect your app](docs/app-file.md) shows how to find the names, and where to put
+the file if it can't go in the repo.
 
-**3. Start a run.** Get the simulator's UDID from `loupe targets`.
+**3. Start a run** from the app's repo, so explore finds the file. Get the
+simulator's UDID from `loupe targets`.
 
 ```sh
 export LOUPE_SESSION=my-first-walk       # the same for every command
@@ -63,7 +67,9 @@ loupe ext call explore v1/runs -method POST \
   -body '{"target":"'$SIM'","package":"com.example.app","steps":200}'
 ```
 
-The answer has the run's `id`. Watch it press in loupe's viewer; touching the
+From anywhere else, add `"project": "/path/to/repo"` to the body.
+
+The answer has the run's `id`, and `appFiles` names the files it read. Watch it press in loupe's viewer; touching the
 simulator yourself stops the run.
 
 **4. Read the result**, then let the simulator go.

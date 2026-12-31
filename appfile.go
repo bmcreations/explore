@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // packageRe is what a bundle ID may contain. It also keeps a package name from
@@ -28,52 +29,122 @@ type appFile struct {
 	Controls []string `json:"controls"`
 	// AppGroups are containers that "wipe" empties along with the app's own.
 	AppGroups []string `json:"appGroups"`
+	// Packages are the bundle IDs a repo's file is for. Any other app file has
+	// its bundle ID in its name.
+	Packages []string `json:"packages"`
+
+	from []string // the files this was read from
 }
 
 type appFiles struct{ dirs []string }
 
-// load merges the package's file from every directory, so your own file adds
-// to a shipped one and can't loosen it.
-func (a appFiles) load(pkg string) (*appFile, error) {
+// projectFile is a repo's app file. Loupe's extensions share .loupe, so a repo
+// has one place for all of them.
+const projectFile = ".loupe/explore.json"
+
+// load merges the package's file from every directory and from the project, so
+// each adds to the others and none can loosen another. The project is the
+// directory the caller names or, when they name none, the one they called from.
+// Only a named one has to have a file for the package.
+func (a appFiles) load(pkg, project, cwd string) (*appFile, error) {
 	if !packageRe.MatchString(pkg) {
 		return nil, fmt.Errorf("package %q is not a bundle ID", pkg)
 	}
-	var out *appFile
-	for _, dir := range a.dirs {
-		path := filepath.Join(dir, pkg+".json")
-		b, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		var f appFile
-		dec := json.NewDecoder(strings.NewReader(string(b)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&f); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		if f.Controllers == nil {
-			return nil, fmt.Errorf(`%s: "controllers" is missing; write [] if there is nothing to leave alone`, path)
-		}
-		for _, e := range append(append([]string{}, f.Controllers...), f.Controls...) {
-			if strings.TrimSpace(e) == "" {
-				return nil, fmt.Errorf("%s: an empty entry would match everything", path)
-			}
-		}
-		if out == nil {
-			out = &appFile{}
-		}
+	from := project
+	if !filepath.IsAbs(from) { // also when it is empty
+		from = filepath.Join(cwd, from)
+	}
+	if project != "" && !filepath.IsAbs(from) {
+		return nil, fmt.Errorf("project %q must be a full path: only loupe ext call says which directory it runs in", project)
+	}
+	out := &appFile{}
+	add := func(path string, f *appFile) {
 		out.Controllers = append(out.Controllers, f.Controllers...)
 		out.Controls = append(out.Controls, f.Controls...)
 		out.AppGroups = append(out.AppGroups, f.AppGroups...)
+		out.from = append(out.from, path)
 	}
-	if out == nil {
-		return nil, fmt.Errorf("no app file for %s: write %s naming the view controllers explore must leave alone",
-			pkg, filepath.Join(a.dirs[len(a.dirs)-1], pkg+".json"))
+	for _, dir := range a.dirs {
+		path := filepath.Join(dir, pkg+".json")
+		f, err := readAppFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil {
+			add(path, f)
+		}
+	}
+	missing := ""
+	if filepath.IsAbs(from) {
+		path, f, err := findProject(from, pkg)
+		switch {
+		case err != nil:
+			return nil, err
+		case f != nil:
+			add(path, f)
+		case path != "":
+			missing = fmt.Sprintf("%s doesn't have %s in its packages", path, pkg)
+		case project != "":
+			missing = fmt.Sprintf("no %s in %s or above it in its repo", projectFile, from)
+		}
+	}
+	if missing != "" && (project != "" || len(out.from) == 0) {
+		return nil, errors.New(missing)
+	}
+	if len(out.from) == 0 {
+		return nil, fmt.Errorf("no app file for %s: write %s in the app's repo, or %s, naming the view controllers explore must leave alone",
+			pkg, projectFile, filepath.Join(a.dirs[len(a.dirs)-1], pkg+".json"))
 	}
 	return out, nil
+}
+
+// readAppFile returns nil when there is no such file.
+func readAppFile(path string) (*appFile, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	if err != nil { // what can't be read may block something
+		return nil, err
+	}
+	f := &appFile{}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(f); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if f.Controllers == nil {
+		return nil, fmt.Errorf(`%s: "controllers" is missing; write [] if there is nothing to leave alone`, path)
+	}
+	for _, e := range slices.Concat(f.Controllers, f.Controls) {
+		if strings.TrimSpace(e) == "" {
+			return nil, fmt.Errorf("%s: an empty entry would match everything", path)
+		}
+	}
+	return f, nil
+}
+
+// findProject returns the nearest project file for the package, looking in dir
+// and then upwards to the top of its repo. When the only ones there are for
+// other apps, it returns the path of the nearest and no file.
+func findProject(dir, pkg string) (string, *appFile, error) {
+	other := ""
+	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
+		path := filepath.Join(dir, projectFile)
+		f, err := readAppFile(path)
+		if err != nil {
+			return "", nil, err
+		}
+		if f != nil && slices.Contains(f.Packages, pkg) {
+			return path, f, nil
+		}
+		if f != nil && other == "" {
+			other = path
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil || dir == filepath.Dir(dir) {
+			return other, nil, nil
+		}
+	}
 }
 
 // blockedController returns the controller on screen that the file names.

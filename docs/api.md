@@ -29,6 +29,7 @@ HTTP. Errors are `{"error": "..."}`.
 |---|---|---|
 | `target` or `targets` | | One simulator, or up to eight that share one map: `sim:<udid>`. |
 | `package` | | The app's bundle ID. It must be installed. |
+| `project` | the folder `loupe ext call` runs in | The app's repo, to read its [app file](app-file.md#where-to-put-it) from. A full path, or with `loupe ext call` a relative one. 422 when you name one whose file is missing or is for other apps. |
 | `steps` | 400 | Step budget across all simulators, at most 20000. Launches, relaunches and changes the app makes by itself don't count towards it. |
 | `seconds` | 300 | Time limit from the moment every simulator is ready, at most 3600. |
 | `warmupMs` | 3000 | From launch to the first look, at most 60000. |
@@ -46,11 +47,13 @@ HTTP. Errors are `{"error": "..."}`.
 ```json
 {"id": "20260102-150405-a1b2c3", "status": "stopped", "reason": "step budget",
  "package": "com.example.app", "targets": ["sim:<udid>"],
+ "appFiles": ["/path/to/repo/.loupe/explore.json"],
  "steps": 201, "states": 41, "looks": 99, "controllers": 15, "timeouts": 2, "missed": 0,
  "elapsedMs": 90293, "skipped": [], "boundaries": []}
 ```
 
 - `status` is `starting`, `running` or `stopped`, and `reason` says why it stopped.
+- `appFiles` lists the files that said what to leave alone.
 - `states` counts distinct pairs of view controller and reachable controls, known
   by their accessibility identifiers. Text, list contents and switch positions
   don't make a new one, except on a screen where no control has an identifier:

@@ -865,3 +865,29 @@ func TestStepsComeInPages(t *testing.T) {
 		t.Errorf("limit=0 answered %d", code)
 	}
 }
+
+func TestARunReadsTheCallersProject(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {}})
+	repo := t.TempDir()
+	path := filepath.Join(repo, projectFile)
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, []byte(`{"packages":["a.b"],"controllers":["Checkout"]}`), 0o644)
+	req, _ := http.NewRequest("POST", w.srv.URL+"/v1/runs", strings.NewReader(runBody("")))
+	req.Header.Set("X-Loupe-Proxy-Secret", "sec")
+	req.Header.Set("X-Loupe-Agent", "claude")
+	req.Header.Set("X-Loupe-Session", "s1")
+	req.Header.Set("X-Loupe-Cwd", repo)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var st runStatus
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.AppFiles) != 2 || st.AppFiles[1] != path {
+		t.Errorf("answered %d, having read %v; want %s too", resp.StatusCode, st.AppFiles, path)
+	}
+	w.finish(st.ID)
+}
