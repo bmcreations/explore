@@ -10,7 +10,7 @@ import (
 // centre lands on it.
 type control struct {
 	Name  string `json:"name"` // class, label and ordinal; unique within an observation
-	Kind  string `json:"kind"` // view, element (accessibility), switch or scroll
+	Kind  string `json:"kind"` // view, element (accessibility), switch, scroll or back
 	Class string `json:"class"`
 	ID    string `json:"id,omitempty"`
 	Label string `json:"label,omitempty"`
@@ -24,17 +24,19 @@ type control struct {
 	// Cut is set when it holds more text than Spoken does.
 	Cut         bool       `json:"cut,omitempty"`
 	Destructive bool       `json:"destructive,omitempty"` // an alert button iOS draws in red
-	Frame       [4]float64 `json:"frame"`                 // x, y, width, height in window points
+	Frame       [4]float64 `json:"frame"`                 // x, y, width, height: window points with the hook, device pixels without
+	// Refuse is why it is never pressed, app file or not. Only outside sets it.
+	Refuse string `json:"-"`
 }
 
-// observation is what the library sends once the app has settled.
+// observation is what the library, or outside, sends once the app has settled.
 type observation struct {
 	// Problems lists private API the library needs and could not find. It is
 	// sent once, on the first observation of a launch.
 	Problems []string `json:"problems,omitempty"`
 
 	Active     bool     `json:"active"`
-	Controller string   `json:"controller"`
+	Controller string   `json:"controller"`      // without the hook, a name made from what is on screen
 	Visible    []string `json:"visible"`         // every view controller on screen
 	Alert      string   `json:"alert,omitempty"` // an alert's title and message
 	IsAlert    bool     `json:"isAlert,omitempty"`

@@ -40,16 +40,16 @@ func TestAppFiles(t *testing.T) {
 		if body != "" {
 			write(shipped, pkg, body)
 		}
-		if _, err := files.load(pkg); err == nil {
+		if _, err := files.load(pkg, true); err == nil {
 			t.Errorf("%s: loaded", pkg)
 		}
 	}
-	if _, err := files.load("../shipped/none"); err == nil || !strings.Contains(err.Error(), "bundle ID") {
+	if _, err := files.load("../shipped/none", true); err == nil || !strings.Contains(err.Error(), "bundle ID") {
 		t.Errorf("a path passed for a package: %v", err)
 	}
 	write(shipped, "a.b", `{"controllers":["Checkout"],"controls":["Import"],"idleQueues":["log"]}`)
 	write(mine, "a.b", `{"controllers":["Wallet"],"appGroups":["group.a"],"idleQueues":["trace"]}`)
-	f, err := files.load("a.b")
+	f, err := files.load("a.b", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestYourAppFilesAreReadInEveryInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dataDir := range []string{defaultDataDir(), t.TempDir()} {
-		f, err := appFiles{dirs: appDirs(t.TempDir(), dataDir)}.load("com.example.app")
+		f, err := appFiles{dirs: appDirs(t.TempDir(), dataDir)}.load("com.example.app", true)
 		if err != nil {
 			t.Fatalf("data in %s: %v", dataDir, err)
 		}

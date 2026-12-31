@@ -1,0 +1,143 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func readTree(t *testing.T, p place, nodes string) *observation {
+	t.Helper()
+	doc := &uiDoc{}
+	if err := json.Unmarshal([]byte(`{"nodes":[`+nodes+`]}`), doc); err != nil {
+		t.Fatal(err)
+	}
+	return p.read(doc)
+}
+
+// told is each control as "kind label", with why it is refused.
+func told(o *observation) (all []string) {
+	for _, c := range o.Controls {
+		s := c.Kind + " " + c.Label
+		if c.Refuse != "" {
+			s += " (" + c.Refuse + ")"
+		}
+		all = append(all, s)
+	}
+	return all
+}
+
+func want(t *testing.T, o *observation, controller string, controls ...string) {
+	t.Helper()
+	if o.Controller != controller {
+		t.Errorf("controller %q, want %q", o.Controller, controller)
+	}
+	if got := told(o); !slices.Equal(got, controls) {
+		t.Errorf("controls %q, want %q", got, controls)
+	}
+}
+
+var iPhone = place{width: 1170, height: 2532}
+
+func iosApp(children string) string {
+	return `{"class":"Application","text":"Shop","bounds":[0,0,1170,2532],"children":[` + children + `]}`
+}
+
+func TestReadingAnIOSScreen(t *testing.T) {
+	o := readTree(t, iPhone, iosApp(`
+		{"class":"Heading","text":"Cart 3","bounds":[500,176,660,238]},
+		{"class":"Button","text":"Pay","id":"payButton","bounds":[60,300,1110,420],"clickable":true},
+		{"class":"Button","text":"Greyed out","bounds":[60,440,1110,560],"clickable":true,"disabled":true},
+		{"class":"Button","text":"Underneath","bounds":[60,580,1110,700],"clickable":true,"occluded":true},
+		{"class":"CheckBox","text":"Gift","bounds":[60,720,1110,840],"clickable":true,"checkable":true},
+		{"class":"TextField","text":"Code","bounds":[60,860,1110,980],"clickable":true},
+		{"class":"Link","text":"Terms","bounds":[60,1000,1110,1120],"clickable":true},
+		{"class":"Group","id":"summary","bounds":[60,1140,1110,1260],"clickable":true,"children":[{"class":"StaticText","text":"Total","value":"$4","bounds":[70,1150,300,1200]}]},
+		{"class":"Button","text":"Further down","bounds":[60,2600,1110,2700],"clickable":true}`))
+	want(t, o, "Cart 0", "view Pay", "switch Gift", "view Code (text field)", "view Terms (link)", "view Total", "scroll ")
+	if o.IsAlert || !slices.Contains(o.Visible, "Cart 3") || slices.Contains(o.Visible, "payButton") {
+		t.Errorf("alert %v, visible %q", o.IsAlert, o.Visible)
+	}
+	if c := o.Controls[4]; c.Spoken != "Total, $4" || !slices.Contains(c.IDs, "summary") {
+		t.Errorf("what is inside a control: %q %q", c.Spoken, c.IDs)
+	}
+}
+
+func TestWhatIsOnTopGetsThePress(t *testing.T) {
+	o := readTree(t, iPhone, iosApp(`
+		{"class":"Heading","text":"Home","bounds":[500,176,660,238]},
+		{"class":"Button","text":"Card","bounds":[60,300,1110,600],"clickable":true},
+		{"class":"Button","text":"Buy now","bounds":[300,400,900,500],"clickable":true},
+		{"class":"CheckBox","text":"Sync","bounds":[60,700,300,800],"clickable":true,"checkable":true}`))
+	want(t, o, "Home", "view Buy now", "switch Sync")
+}
+
+func TestAWebPageIsLeftAlone(t *testing.T) {
+	o := readTree(t, iPhone, iosApp(`
+		{"class":"Heading","text":"Home","bounds":[500,176,660,238],"occluded":true},
+		{"class":"Button","text":"Last row","bounds":[60,2300,1110,2400],"clickable":true,"occluded":true},
+		{"class":"Group","text":"Example Domain","bounds":[0,141,1170,2826],"children":[
+			{"class":"Button","text":"Subscribe","bounds":[60,900,1110,1000],"clickable":true},
+			{"class":"Link","text":"Learn more","bounds":[60,2658,1110,2721],"clickable":true}]}`))
+	want(t, o, "untitled", "view Subscribe (web page)")
+}
+
+func TestOnlyTheWayOutOfAnAlertIsPressed(t *testing.T) {
+	o := readTree(t, iPhone, iosApp(`{"class":"Group","bounds":[195,1000,975,1500],"children":[
+		{"class":"StaticText","text":"Remove account?","bounds":[260,1060,910,1120]},
+		{"class":"Button","text":"Yes","bounds":[200,1300,585,1430],"clickable":true},
+		{"class":"Button","text":"Never mind","bounds":[585,1300,970,1430],"clickable":true}]}`))
+	want(t, o, "alert Remove account?", "view Yes (alert)", "view Never mind")
+	o = readTree(t, iPhone, iosApp(`
+		{"class":"StaticText","text":"Saved","bounds":[260,1060,910,1120]},
+		{"class":"Button","text":"Great","bounds":[200,1300,970,1430],"clickable":true}`))
+	want(t, o, "alert Saved", "view Great")
+}
+
+func TestTheKeyboardIsNotPressed(t *testing.T) {
+	o := readTree(t, iPhone, iosApp(`
+		{"class":"Heading","text":"Search","bounds":[500,176,660,238]},
+		{"class":"SearchField","text":"","bounds":[60,300,900,400],"focused":true,"clickable":true},
+		{"class":"Button","text":"Clear","bounds":[920,300,1110,400],"clickable":true},
+		{"class":"Button","text":"q","bounds":[10,1700,120,1840],"clickable":true}`))
+	want(t, o, "Search", "view  (text field)", "view Clear")
+}
+
+func TestReadingAnAndroidScreen(t *testing.T) {
+	p := place{android: true, activity: "com.shop.CartActivity", width: 1080, height: 2400, root: "HomeActivity Home"}
+	o := readTree(t, p, `{"class":"FrameLayout","bounds":[0,0,1080,2400],"children":[
+		{"class":"TextView","text":"Cart","bounds":[60,140,400,220]},
+		{"class":"ScrollView","id":"com.shop:id/rows","scrollable":true,"scrollForward":true,"bounds":[0,300,1080,2400],"children":[
+			{"class":"Button","text":"Pay","bounds":[0,300,1080,420],"clickable":true},
+			{"class":"EditText","text":"Code","bounds":[0,440,1080,560],"clickable":true},
+			{"class":"Switch","text":"Gift","bounds":[0,580,1080,700],"clickable":true,"checkable":true}]}]}`)
+	want(t, o, "CartActivity Cart", "view Pay", "view Code (text field)", "switch Gift", "scroll ", "back Back")
+	if name := o.Controls[3].Name; name != "SCROLL|ScrollView at Pay#1" {
+		t.Errorf("a list goes by its first row, not %q", name)
+	}
+	if !slices.Contains(o.Visible, "com.shop.CartActivity") {
+		t.Errorf("visible %q", o.Visible)
+	}
+	if p.root = o.Controller; slices.Contains(told(readTree(t, p, `{"class":"TextView","text":"Cart","bounds":[60,140,400,220]}`)), "back Back") {
+		t.Error("Back on the first screen leaves the app")
+	}
+}
+
+func TestAnAndroidDialog(t *testing.T) {
+	p := place{android: true, activity: "a.b.HomeActivity", width: 1080, height: 2400, root: "HomeActivity Home"}
+	o := readTree(t, p, `{"class":"FrameLayout","bounds":[80,1000,1000,1500],"children":[
+		{"class":"TextView","id":"android:id/alertTitle","text":"Remove account?","bounds":[140,1050,900,1120]},
+		{"class":"Button","text":"CANCEL","bounds":[500,1350,700,1450],"clickable":true},
+		{"class":"Button","text":"YES","bounds":[720,1350,900,1450],"clickable":true}]}`)
+	want(t, o, "HomeActivity alert Remove account?", "view CANCEL", "view YES (alert)", "back Back")
+}
+
+func TestSteadyNames(t *testing.T) {
+	if a, b := steady("12  items"), steady("7 items"); a != b {
+		t.Errorf("%q and %q", a, b)
+	}
+	if n := len([]rune(steady(strings.Repeat("é", 200)))); n != 60 {
+		t.Errorf("%d characters", n)
+	}
+}

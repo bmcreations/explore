@@ -16,7 +16,7 @@ type press struct {
 	On     string      `json:"on,omitempty"`    // the controller it is pressed on
 	Name   string      `json:"name,omitempty"`  // the control's name
 	Label  string      `json:"label,omitempty"` // its accessibility label
-	At     *[2]float64 `json:"at,omitempty"`    // its centre in window points
+	At     *[2]float64 `json:"at,omitempty"`    // its centre, in the units of its frame
 }
 
 // presses is one list of presses per simulator.
@@ -46,10 +46,11 @@ type replayRequest struct {
 	Seconds  int      `json:"seconds"`
 	WarmupMs *int     `json:"warmupMs"`
 	Switches bool     `json:"switches"`
+	Hook     bool     `json:"hook"`
 	Fast     bool     `json:"fast"`
 	Headless bool     `json:"headless"`
 	Wipe     bool     `json:"wipe"`
-	Replay   presses  `json:"replay"` // one list per simulator
+	Replay   presses  `json:"replay"` // one list per device
 }
 
 func (q *runRequest) checkReplay() error {
@@ -57,7 +58,7 @@ func (q *runRequest) checkReplay() error {
 	case q.Steps != 0 || q.Seed != 0:
 		return errors.New("a replay has its own steps: leave out steps and seed")
 	case len(q.Replay) != len(q.Targets):
-		return fmt.Errorf("the replay has a list for %d simulators, and targets names %d", len(q.Replay), len(q.Targets))
+		return fmt.Errorf("the replay has a list for %d devices, and targets names %d", len(q.Replay), len(q.Targets))
 	}
 	for i, list := range q.Replay {
 		if len(list) == 0 {
@@ -81,7 +82,7 @@ func (r *run) replay() (*replayRequest, error) {
 		return nil, errors.New("the run is still going")
 	}
 	q := &replayRequest{Package: r.req.Package, With: r.req.With, Seconds: r.req.Seconds, WarmupMs: r.req.WarmupMs, Switches: r.req.Switches,
-		Fast: r.req.Fast, Headless: r.req.Headless, Wipe: r.req.Wipe, Replay: make(presses, len(r.walkers))}
+		Hook: r.req.Hook, Fast: r.req.Fast, Headless: r.req.Headless, Wipe: r.req.Wipe, Replay: make(presses, len(r.walkers))}
 	at := map[string]int{}
 	for i, w := range r.walkers {
 		at[w.target] = i

@@ -1,7 +1,9 @@
-// Command explore is a loupe extension that walks an iOS app on simulators:
-// it loads a small library into the app as loupe launches it, presses controls
-// nobody has pressed yet, and reports every step. It reaches devices only
-// through loupe's HTTP API and imports none of loupe's code.
+// Command explore is a loupe extension that walks an app on iOS
+// simulators or Android emulators: it presses controls nobody has pressed yet
+// and reports every step. It reads the screen and touches it through loupe, or on
+// a simulator through a small library loaded into the app when a run asks for the
+// hook. It reaches devices only through loupe's HTTP API and imports none of
+// loupe's code.
 package main
 
 import (

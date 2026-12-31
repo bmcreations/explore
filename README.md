@@ -1,33 +1,47 @@
 # explore
 
-A [loupe](https://github.com/bmcreations/loupe) extension that walks an iOS app
-on simulators by itself. It presses controls nobody has pressed yet, reports
-every step and the screen it led to, and stops at a step or time budget, a
-crash that keeps coming back, or the moment someone else takes the simulator.
+A [loupe](https://github.com/bmcreations/loupe) extension that walks an app by
+itself, on iOS simulators and Android emulators. It presses controls nobody has
+pressed yet, reports every step and the screen it led to, and stops at a step or
+time budget, a crash that keeps coming back, or the moment someone else takes the
+device.
 
-One run can use up to eight simulators. They share one map of the app, so each
+One run can use up to eight devices. They share one map of the app, so each
 control is tried first on only one of them. After that, any of them may press it
 again to get somewhere new.
 
-Simulators only. There is no iPhone or Android support.
+It doesn't drive iPhones or Android phones.
 
 ## How it works
 
-- `ios/` is a small Objective-C library. Loupe loads it into the app at launch
-  with `DYLD_INSERT_LIBRARIES`, so the app needs no code change. It waits for
-  the app to settle, lists what a finger could press, and sends the press as a
-  touch event inside the app.
-- The Go program chooses what to press and decides when to stop. It reaches the
-  simulator only through loupe's HTTP API and the connection the library opens
-  back to it.
+A Go program chooses what to press and decides when to stop. It can reach the app
+in two ways:
 
-Working inside the app is what makes it quick. The library sees when
-transitions and SwiftUI updates end, so there is no fixed sleep after a press
-and no accessibility dump from another process.
+- **From outside**, the default, on iOS and Android. It reads the accessibility
+  tree and sends touches, both through loupe's HTTP API. Nothing is loaded into
+  the app, so any build works, and links, permissions and animations behave as
+  they do for a person.
+- **With the hook**, `"hook": true`, on simulators only. `ios/` is a small
+  Objective-C library that loupe loads into the app at launch with
+  `DYLD_INSERT_LIBRARIES`, so the app needs no code change. It lists what a finger
+  could press and sends the press as a touch event inside the app. It sees when
+  transitions and SwiftUI updates end, so there is no fixed wait after a press.
+
+| | From outside | With the hook |
+|---|---|---|
+| Devices | iOS simulators, Android emulators | iOS simulators |
+| Median press in the test app | 0.8 s on iOS, 0.9 s on Android | 0.45 s, or 0.02 s with `fast` |
+| Knows a screen by | its title, or the identifiers in its bars; on Android also its activity | its view controller |
+| Opening a URL, Face ID | happens | answered "no" inside the app |
+| `fast`, `headless`, `wipe` | no | yes |
+
+Until 31 December 2026 every run used the hook. A request written before then needs
+`"hook": true` to do what it did.
 
 ## Install
 
-It needs loupe, Xcode with an iOS simulator runtime, and Go on an Apple silicon Mac.
+It needs loupe and Go on an Apple silicon Mac, with Xcode and an iOS simulator
+runtime for iOS, or the Android SDK and an emulator for Android.
 
 ```sh
 loupe ext add explore -url https://github.com/bmcreations/explore
@@ -35,26 +49,31 @@ loupe ext add explore -url https://github.com/bmcreations/explore
 
 To run it from a clone instead: `go build -o explore . && ./explore`. It
 registers with the loupe on this Mac, and builds the library the first time a
-run needs it.
+run asks for the hook.
 
 ## Tell it what to leave alone
 
 A run is refused until the app has a file naming the places explore must not
-press. Write `~/Library/Caches/loupe/explore/apps/<bundle id>.json`:
+press. Write `~/Library/Caches/loupe/explore/apps/<bundle id or package>.json`:
 
 ```json
 {
+  "screens": ["Checkout", "Delete account"],
   "controllers": ["Checkout", "DeleteAccount"],
   "controls": ["placeOrderButton"],
   "appGroups": ["group.com.example.app"]
 }
 ```
 
-- `controllers`: view controllers on which nothing is pressed. An entry matches
-  any class name containing it. When one appears, explore goes back to the
-  app's first screen, relaunching if that isn't enough, and does not press the
-  control that led there again. Write `[]` if there are
-  none.
+- `screens`: screens on which nothing is pressed in a run from outside. An entry
+  matches a screen that has it in the title or a heading, in the identifier of
+  anything on it but a control, or on Android in the name of the activity. When
+  one appears, explore starts the app again and does not press the control that
+  led there again. Write `[]` if there are none.
+- `controllers`: the same for a run with the hook, matched against the class names
+  of the view controllers. Here explore goes back to the app's first screen, and
+  relaunches only if that isn't enough. A run needs whichever of the two it goes
+  by, and is refused if that one is missing.
 - `controls`: controls never pressed. An entry matches any class name, text or
   accessibility identifier containing it, on the control or on anything inside
   it.
@@ -69,14 +88,17 @@ one and can't loosen it.
 
 **Use a build and an account you can afford to lose.** Explore also refuses
 controls whose text looks risky (pay, send, delete, sign out and similar),
-controls with too much text to read whole, buttons iOS draws in red, and switches
-unless you ask for them. That word list
+controls with too much text to read whole, and switches unless you ask for them.
+With the hook it refuses buttons iOS draws in red. From outside a red button looks
+like any other, so in an alert it presses only what backs out, such as Cancel, or
+an only button; it also refuses links, web pages and text fields. The word list
 is English only and can't know that a button saying "Confirm" costs money. Your
 file is the real guard. Explore can't tell a debug build from any other.
 
 ## Run
 
-Boot and claim a simulator through loupe with the app installed, then:
+Boot and claim a simulator or an emulator through loupe with the app installed,
+then:
 
 ```sh
 curl -sk -X POST https://localhost:18456/api/ext/explore/v1/runs \
@@ -85,6 +107,9 @@ curl -sk -X POST https://localhost:18456/api/ext/explore/v1/runs \
   -d '{"target":"sim:<udid>","package":"com.example.app","steps":200}'
 ```
 
+An emulator is `"target":"avd:<name>"`. Add `"hook":true` on a simulator to work
+from inside the app.
+
 [docs/api.md](docs/api.md) has every field, the steps feed and how to pause on
 each new state to take a screenshot. Each run is also written to
 `runs/<id>.jsonl`, one step per line. That folder is in
@@ -92,27 +117,31 @@ each new state to take a screenshot. Each run is also written to
 where `loupe ext remove explore` deletes it, and in
 `~/Library/Caches/loupe/explore/` when you run it from a clone.
 
-## Who has the simulator
+## Who has the device
 
-A press inside the app never passes loupe's own check on who may drive a
-device, so explore makes that check itself, four times a second. A run stops when
+A press by the library never passes loupe's own check on who may drive a
+device, so explore makes that check itself, four times a second, in every run. A run stops when
 the claim is released or changes hands, the device is marked hands off, loupe
 reports an error, or a person touched it in the last two seconds. It never keeps
 a released claim: loupe can't renew only if a claim is still held, so a release
 that lands in the middle of a check can bring the claim back for a moment before
 explore drops it.
 
-A press can still land in the quarter second between two checks. When loupe is
+With the hook a press can still land in the quarter second between two checks;
+from outside loupe refuses it. When loupe is
 slow to answer, no press goes out once the last good check is a second old.
 
 ## What it changes in the app
 
-In every run, opening a URL, Face ID and passcode checks and asking for
+From outside, nothing. Permission prompts are declined through loupe, and when a
+control opens another app, explore starts yours again.
+
+With the hook, opening a URL, Face ID and passcode checks and asking for
 notifications are answered "no" inside the app, and changing the app icon does
 nothing. Other iOS prompts are declined through loupe, and only while iOS itself
 is in front, so a button in your app that reads like a prompt's is left alone.
 
-`"fast": true` changes more:
+`"fast": true`, with the hook, changes more:
 
 - Animations finish at once and frames start without waiting for the 60 Hz
   display.
@@ -155,7 +184,8 @@ a screenshot of it. Pictures the app draws with `UIGraphicsImageRenderer`, or
 takes of a view, come out empty. Touches, layout and the steps feed work as
 before.
 
-On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox:
+On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox,
+all with the hook and `fast`:
 
 | Simulators | Drawn | Cores left free | Time | Range | CPU time | Cores used, on average |
 |---|---|---|---|---|---|---|
@@ -224,6 +254,22 @@ bar, search, Google Lens, importing browser data and Edit.
 
 ## Limits
 
+From outside:
+
+- The tree has no view controllers and doesn't say what is a red button. Two
+  screens with the same title, or with no title and the same bars, count as one.
+- A view laid over the screen without being a screen of its own isn't named in the
+  tree. Your `screens` can't match it, so name its buttons in `controls`.
+- A touch goes to a point, chosen from a tree up to a quarter of a second old. A
+  control that changes its meaning in that time gets pressed anyway.
+- Lists are scrolled down, not sideways or back up.
+- On iOS a web page is recognised by being a titled group with links in it. A page
+  without links looks like part of the app.
+- After three presses in a row that change nothing, explore takes the screen to be
+  covered and starts the app again. Each of those controls gets one more try.
+
+With the hook:
+
 - It relies on private UIKit and SwiftUI API. A new iOS can break it; a run then
   stops and names what is missing. Developed against iOS 27.2.
 - SwiftUI screens are known by their hosting controller, whose name can cover
@@ -233,18 +279,21 @@ bar, search, Google Lens, importing browser data and Edit.
   does later, such as showing a result from the network, can be missed. In four
   fast walks of Firefox, 2.7% of 1,520 screens looked different a second later.
 - A control that takes longer than 1.5 s to settle is reported with `timeout`
-  and the walk goes on.
+  and the walk goes on. From outside that is 5 s.
 - A prompt that closes by itself just as explore declines it leaves that tap to
   the app, where it could press a button with the same words (OK, Cancel, Close,
   Not Now).
-- An iOS prompt that arrives late can be recorded against the control pressed
+
+Both ways:
+
+- A prompt that arrives late can be recorded against the control pressed
   after the one that caused it. That control gets one more try.
 - A control that was on a screen once can go away. When nothing else there is
   left to press, the walk looks for it five times where it was, or up to 30 times
   if that part of the screen is scrolled away, and then stops going back for it.
   It still presses the control if it comes into view.
-- `wipe` empties the app's containers, except for the shaders iOS compiled for
-  the app. The keychain survives it.
+- `wipe`, which needs the hook, empties the app's containers, except for the
+  shaders iOS compiled for the app. The keychain survives it.
 - Two runs with the same seed can differ, since the app's own timing decides
   part of the path.
 
@@ -255,7 +304,8 @@ go test ./...
 ```
 
 The tests run the walker against a fake loupe and a fake app. `TestLive` drives
-[`testapp/`](testapp), which has a blocked page, risky buttons, prompts and a
-crash, on a real simulator; its comment says how to run it.
+[`testapp/`](testapp), an iOS and an Android app with a blocked page, risky
+buttons, prompts and a crash, on a real simulator or emulator; its comment says
+how to run it.
 
 Apache-2.0. See [LICENSE](LICENSE).

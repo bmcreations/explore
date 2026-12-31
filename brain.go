@@ -16,6 +16,7 @@ type brain struct {
 	avoid   map[string]bool              // led to a blocked screen, a crash or iOS prompts
 	prompts map[string]int               // times an iOS prompt came up after it
 	gone    map[string]int               // times it changed before the press, or opened a hidden alert
+	again   map[string]bool              // did nothing on a screen that may have been covered, and got another try
 	place   map[string]string            // where its controller was scrolled to when it was last seen
 	missed  map[string]int               // looks at its controller that didn't show it, see miss
 	sigs    map[string]bool
@@ -24,7 +25,7 @@ type brain struct {
 
 func newBrain() *brain {
 	return &brain{known: map[string]map[string]bool{}, next: map[string]map[string]string{},
-		tried: map[string]bool{}, avoid: map[string]bool{}, gone: map[string]int{}, missed: map[string]int{}, place: map[string]string{}, prompts: map[string]int{}, sigs: map[string]bool{}, keys: map[string]bool{}}
+		tried: map[string]bool{}, avoid: map[string]bool{}, again: map[string]bool{}, gone: map[string]int{}, missed: map[string]int{}, place: map[string]string{}, prompts: map[string]int{}, sigs: map[string]bool{}, keys: map[string]bool{}}
 }
 
 func controlKey(controller, name string) string { return controller + "\x00" + name }

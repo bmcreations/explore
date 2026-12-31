@@ -371,7 +371,7 @@ func (w *world) pressed(what string) int {
 }
 
 func runBody(extra string) string {
-	return `{"targets":["` + simA + `"],"package":"a.b","warmupMs":0` + extra + `}`
+	return `{"targets":["` + simA + `"],"package":"a.b","warmupMs":0,"hook":true` + extra + `}`
 }
 
 func TestRunTriesEverythingThenStops(t *testing.T) {
@@ -422,7 +422,7 @@ func TestTwoSimulatorsShareOneMap(t *testing.T) {
 	}
 	w := newWorld(t, `{"controllers":[]}`, app)
 	w.slow = time.Millisecond
-	st, steps := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0}`))
+	st, steps := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0,"hook":true}`))
 	if st.Reason != "nothing left to press" {
 		t.Errorf("stopped by %q", st.Reason)
 	}
@@ -445,7 +445,7 @@ func TestTwoSimulatorsShareOneMap(t *testing.T) {
 func TestNobodyWaitsForAnotherSimulator(t *testing.T) {
 	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "Home", "slow": "B"}, "B": {"b": "Home"}})
 	w.slow, w.stall = 5*time.Millisecond, "Home/slow"
-	st, _ := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0}`))
+	st, _ := w.finish(w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0,"hook":true}`))
 	if w.stalled < 10 || w.pressed("B/b") == 0 || st.Reason != "nothing left to press" {
 		t.Errorf("%d presses during the slow one, B/b pressed %d times, stopped by %q", w.stalled, w.pressed("B/b"), st.Reason)
 	}
@@ -455,7 +455,7 @@ func TestNobodyWaitsForAnotherSimulator(t *testing.T) {
 // the other simulator must not use up the steps meanwhile.
 func TestAHeldScreenKeepsTheRunGoing(t *testing.T) {
 	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "B"}, "B": {"b": "Home"}})
-	id := w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0,"holdOnNew":true}`)
+	id := w.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0,"hook":true,"holdOnNew":true}`)
 	for after, held := 0, 0; held < 2; {
 		var page struct {
 			Steps  []step
@@ -765,7 +765,7 @@ func TestFinishedRunsMakeRoom(t *testing.T) {
 	w.slow = 20 * time.Millisecond
 	first := w.start(runBody(""))
 	for range keepRuns + 5 {
-		w.finish(w.start(`{"targets":["` + simB + `"],"package":"a.b","warmupMs":0,"steps":1}`))
+		w.finish(w.start(`{"targets":["` + simB + `"],"package":"a.b","warmupMs":0,"hook":true,"steps":1}`))
 	}
 	var out struct{ Runs []runStatus }
 	w.call("GET", "/v1/runs", "", &out)
@@ -862,12 +862,15 @@ func TestUnreadableObservationStopsTheRun(t *testing.T) {
 func TestRequestsAreChecked(t *testing.T) {
 	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {}})
 	for body, want := range map[string]int{
-		`{"target":"` + simA + `","package":"no.file"}`:       422,
-		`{"target":"00008110-000A","package":"a.b"}`:          400,
-		`{"target":"` + simA + `","package":"a.b","stepz":1}`: 400,
+		`{"target":"` + simA + `","package":"no.file"}`:                   422,
+		`{"target":"00008110-000A","package":"a.b"}`:                      400,
+		`{"target":"` + simA + `","package":"a.b","hook":true,"stepz":1}`: 400,
 		`{"package":"a.b"}`: 400,
-		`{"target":"` + simA + `","package":"a.b","steps":90000}`:   400,
-		`{"target":"` + simA + `","package":"a.b","headless":true}`: 400,
+		`{"target":"` + simA + `","package":"a.b","hook":true,"steps":90000}`:   400,
+		`{"target":"` + simA + `","package":"a.b"}`:                             422, // the app file names no screens
+		`{"target":"` + simA + `","package":"a.b","fast":true}`:                 400,
+		`{"target":"avd:x","package":"a.b","hook":true}`:                        400,
+		`{"target":"` + simA + `","package":"a.b","hook":true,"headless":true}`: 400,
 	} {
 		if code := w.call("POST", "/v1/runs", body, nil); code != want {
 			t.Errorf("%s answered %d, want %d", body, code, want)

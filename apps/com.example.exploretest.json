@@ -1,4 +1,5 @@
 {
   "controllers": ["CheckoutPage"],
+  "screens": ["CheckoutPage", "CheckoutActivity"],
   "controls": ["Hidden by the app file", "trapIdentifier", "TrapButton", "TrapSummary"]
 }

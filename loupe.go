@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -148,38 +150,107 @@ func (c *loupeClient) launch(ctx context.Context, who caller, target, pkg string
 		map[string]any{"action": "launch", "package": pkg, "relaunch": true, "with": with}, nil)
 }
 
-type uiNode struct {
-	Text     string   `json:"text"`
-	Desc     string   `json:"desc"`
-	Children []uiNode `json:"children"`
+// foreground is the app in front, on Android.
+type foreground struct {
+	Package, Activity string
+	PID               int
 }
 
-// promptLabels returns every text and description on the screen when what is in
+func (c *loupeClient) foreground(ctx context.Context, who caller, target string) (f foreground, err error) {
+	err = c.call(ctx, who, "GET", "/api/app", url.Values{"target": {target}}, nil, &f)
+	return f, err
+}
+
+// running says whether the app has a process, in front or not.
+func (c *loupeClient) running(ctx context.Context, who caller, target, pkg string) (bool, error) {
+	err := c.call(ctx, who, "GET", "/api/app", url.Values{"target": {target}, "package": {pkg}}, nil, nil)
+	var e *apiError
+	if errors.As(err, &e) && e.Code == "appNotRunning" {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (c *loupeClient) ui(ctx context.Context, who caller, target string) (*uiDoc, error) {
+	doc := &uiDoc{}
+	err := c.call(ctx, who, "GET", "/api/ui", url.Values{"target": {target}}, nil, doc)
+	return doc, err
+}
+
+// act does to a control what a finger would. Its frame is in device pixels, as
+// /api/ui gave it.
+func (c *loupeClient) act(ctx context.Context, who caller, target string, k *control) error {
+	x, y := int(k.Frame[0]+k.Frame[2]/2), int(k.Frame[1]+k.Frame[3]/2)
+	body := map[string]any{"action": "tap", "x": x, "y": y}
+	switch k.Kind {
+	case "scroll":
+		body = map[string]any{"action": "scroll", "direction": "down", "x": x, "y": y}
+	case "back":
+		body = map[string]any{"action": "button", "button": "back"}
+	}
+	return c.call(ctx, who, "POST", "/api/input", url.Values{"target": {target}}, body, nil)
+}
+
+var errPerson = errors.New("a prompt is waiting for a person")
+
+// iOS ignores a tap on a prompt for its first 0.4 s, and loupe then waits 3 s
+// for the prompt to go before it says so.
+const promptReady = 500 * time.Millisecond
+
+// decline says no to the system prompt on screen, and whether there was one to
+// say it to. errPerson means loupe leaves this one to a person.
+func (c *loupeClient) decline(ctx context.Context, who caller, target string) (bool, error) {
+	doc := &uiDoc{}
+	if err := c.call(ctx, who, "GET", "/api/ui", url.Values{"target": {target}, "interactive": {"1"}}, nil, doc); err != nil {
+		return false, err
+	}
+	if p := doc.Prompt; p != nil {
+		switch {
+		case p.AnsweredBy == "person":
+			return false, errPerson
+		case p.AnsweredBy == "rule": // loupe is about to
+			return true, nil
+		case slices.Contains(p.Choices, "deny"):
+			answer := func() error {
+				return c.call(ctx, who, "POST", "/api/input", url.Values{"target": {target}},
+					map[string]any{"action": "answer", "prompt": p.ID, "choice": "deny"}, nil)
+			}
+			if strings.HasPrefix(target, "sim:") {
+				sleep(ctx, promptReady)
+			}
+			err := answer()
+			var refused *apiError
+			if errors.As(err, &refused) && refused.Code == "promptBlocked" {
+				err = answer()
+			}
+			return true, err
+		}
+	}
+	if !strings.HasPrefix(target, "sim:") { // Android names no app in the tree, so a Cancel there may be the app's
+		return false, nil
+	}
+	labels := labelsOf(doc)
+	for _, text := range dismissals {
+		if labels[text] && c.tapText(ctx, who, target, text) == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// labelsOf returns every text and description on the screen when what is in
 // front is iOS itself, and nothing when it is an app: an app's own OK or Cancel
 // is not a prompt to decline. Loupe names the app in front in the first node
 // and leaves it blank for iOS.
-func (c *loupeClient) promptLabels(ctx context.Context, who caller, target string) (map[string]bool, error) {
-	var doc struct {
-		Nodes []uiNode `json:"nodes"`
-	}
-	if err := c.call(ctx, who, "GET", "/api/ui", url.Values{"target": {target}, "interactive": {"1"}}, nil, &doc); err != nil {
-		return nil, err
-	}
+func labelsOf(doc *uiDoc) map[string]bool {
 	seen := map[string]bool{}
 	if len(doc.Nodes) == 0 || strings.TrimSpace(doc.Nodes[0].Text) != "" {
-		return seen, nil
+		return seen
 	}
-	var walk func(uiNode)
-	walk = func(n uiNode) {
-		seen[n.Text], seen[n.Desc] = true, true
-		for _, k := range n.Children {
-			walk(k)
-		}
+	for _, f := range everything(doc) {
+		seen[f.Text], seen[f.Desc] = true, true
 	}
-	for _, n := range doc.Nodes {
-		walk(n)
-	}
-	return seen, nil
+	return seen
 }
 
 // tapText taps the one node with exactly this text, never a coordinate.

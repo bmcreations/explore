@@ -12,9 +12,9 @@ import (
 	"strings"
 )
 
-// packageRe is what a bundle ID may contain. It also keeps a package name from
+// packageRe is what a bundle ID or an Android package may contain. It also keeps a package name from
 // leaving the app file directories.
-var packageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$`)
+var packageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,154}$`)
 
 // appFile says what explore must leave alone in one app. A run needs one: the
 // person who writes it is the one who has looked at what the app can do.
@@ -23,6 +23,10 @@ type appFile struct {
 	// matches any class name containing it, so Checkout also covers
 	// MyApp.CheckoutViewController and a SwiftUI host of CheckoutView.
 	Controllers []string `json:"controllers"`
+	// Screens are the same for a run without the hook, which can't see view
+	// controllers. An entry matches a screen with it in the title or a heading,
+	// in the identifier of anything on it but a control, or on Android in the activity's class.
+	Screens []string `json:"screens"`
 	// Controls are controls never pressed: any with an entry in its class, its
 	// text or an identifier, its own or that of something inside it.
 	Controls []string `json:"controls"`
@@ -31,17 +35,24 @@ type appFile struct {
 	// IdleQueues are dispatch queues that never run in fast mode, by how their
 	// label starts. They are for work no screen depends on, like a log file.
 	IdleQueues []string `json:"idleQueues"`
+
+	hook bool // which of Controllers and Screens this run goes by
 }
 
 type appFiles struct{ dirs []string }
 
 // load merges the package's file from every directory, so your own file adds
-// to a shipped one and can't loosen it.
-func (a appFiles) load(pkg string) (*appFile, error) {
+// to a shipped one and can't loosen it. Controllers or Screens must be there,
+// whichever this kind of run goes by: the other would silently guard nothing.
+func (a appFiles) load(pkg string, hook bool) (*appFile, error) {
 	if !packageRe.MatchString(pkg) {
-		return nil, fmt.Errorf("package %q is not a bundle ID", pkg)
+		return nil, fmt.Errorf("package %q is not a bundle ID or an Android package", pkg)
 	}
 	var out *appFile
+	needs, what := "screens", "screens"
+	if hook {
+		needs, what = "controllers", "view controllers"
+	}
 	for _, dir := range a.dirs {
 		path := filepath.Join(dir, pkg+".json")
 		b, err := os.ReadFile(path)
@@ -57,10 +68,10 @@ func (a appFiles) load(pkg string) (*appFile, error) {
 		if err := dec.Decode(&f); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if f.Controllers == nil {
-			return nil, fmt.Errorf(`%s: "controllers" is missing; write [] if there is nothing to leave alone`, path)
+		if hook && f.Controllers == nil || !hook && f.Screens == nil {
+			return nil, fmt.Errorf(`%s: %q is missing, and a run with "hook": %v goes by it; write [] if there is nothing to leave alone`, path, needs, hook)
 		}
-		for _, e := range append(append([]string{}, f.Controllers...), f.Controls...) {
+		for _, e := range slices.Concat(f.Controllers, f.Screens, f.Controls) {
 			if strings.TrimSpace(e) == "" {
 				return nil, fmt.Errorf("%s: an empty entry would match everything", path)
 			}
@@ -71,24 +82,29 @@ func (a appFiles) load(pkg string) (*appFile, error) {
 			}
 		}
 		if out == nil {
-			out = &appFile{}
+			out = &appFile{hook: hook}
 		}
 		out.Controllers = append(out.Controllers, f.Controllers...)
+		out.Screens = append(out.Screens, f.Screens...)
 		out.Controls = append(out.Controls, f.Controls...)
 		out.AppGroups = append(out.AppGroups, f.AppGroups...)
 		out.IdleQueues = append(out.IdleQueues, f.IdleQueues...)
 	}
 	if out == nil {
-		return nil, fmt.Errorf("no app file for %s: write %s naming the view controllers explore must leave alone",
-			pkg, filepath.Join(a.dirs[len(a.dirs)-1], pkg+".json"))
+		return nil, fmt.Errorf("no app file for %s: write %s with the %s explore must leave alone in %q",
+			pkg, filepath.Join(a.dirs[len(a.dirs)-1], pkg+".json"), what, needs)
 	}
 	return out, nil
 }
 
-// blockedController returns the controller on screen that the file names.
+// blockedController returns what is on screen that the file names.
 func (f *appFile) blockedController(o *observation) string {
+	entries := f.Screens
+	if f.hook {
+		entries = f.Controllers
+	}
 	for _, v := range append([]string{o.Controller}, o.Visible...) {
-		for _, e := range f.Controllers {
+		for _, e := range entries {
 			if strings.Contains(v, e) {
 				return v
 			}
@@ -103,7 +119,7 @@ func (f *appFile) blockedController(o *observation) string {
 // identifiers look like confirmSendButton.
 var riskyText = regexp.MustCompile(`(?i)delete|remove|erase|wipe|clear|reset|deactivate|log[ _-]?out|sign[ _-]?out|pay|send|buy|purchase|check[ _-]?out|\border\b|donate|tip\b|subscribe|withdraw|transfer|publish`)
 
-var dismissText = regexp.MustCompile(`(?i)^(cancel|close|dismiss|no|not now|don['’]t allow|back|keep)\b`)
+var dismissText = regexp.MustCompile(`(?i)^(cancel|close|dismiss|no|not now|don['’]t allow|never ?mind|back|keep)\b`)
 
 // numbers says whether an entry could match a control for its number alone.
 func (f *appFile) numbers() bool {
@@ -121,6 +137,9 @@ func (f *appFile) skip(o *observation, c *control, switches bool) string {
 				return "app file"
 			}
 		}
+	}
+	if c.Refuse != "" {
+		return c.Refuse
 	}
 	if c.Kind == "scroll" {
 		return ""

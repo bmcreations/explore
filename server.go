@@ -20,7 +20,7 @@ import (
 	"bufio"
 )
 
-var targetRe = regexp.MustCompile(`^sim:[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
+var targetRe = regexp.MustCompile(`^(sim:[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|avd:[A-Za-z0-9._-]+)$`)
 
 const keepRuns = 20
 
@@ -116,10 +116,10 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 	who := callerOf(r)
 	if who.Agent == "" || who.Session == "" {
-		fail(w, http.StatusBadRequest, "send X-Loupe-Agent and X-Loupe-Session: the run holds each simulator under your claim")
+		fail(w, http.StatusBadRequest, "send X-Loupe-Agent and X-Loupe-Session: the run holds each device under your claim")
 		return
 	}
-	app, err := s.cfg.Apps.load(req.Package)
+	app, err := s.cfg.Apps.load(req.Package, req.Hook)
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -132,7 +132,7 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 	x := newRun(id, req, who, app, s.cfg.Loupe, s.cfg.Name, *s.cfg.Timings, log)
 
-	// Take the simulators before checking claims, so two requests can't both pass.
+	// Take the devices before checking claims, so two requests can't both pass.
 	s.mu.Lock()
 	for _, other := range s.runs {
 		for _, t := range other.req.Targets {
