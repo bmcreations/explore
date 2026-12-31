@@ -1,0 +1,100 @@
+---
+name: explore
+description: Walk an iOS app on simulators automatically with the loupe extension "explore". Use to find crashes without writing tests, reach or screenshot every screen, map an app's navigation, or replay a recorded walk on a new build. iOS simulators only, not iPhones or Android.
+---
+
+# Explore an iOS app
+
+Explore presses controls in an app on a simulator and reports each step. It is a loupe
+extension: reach it through loupe, never on its own port.
+
+## Making a call
+
+Use the MCP tool if you have it, otherwise the CLI. Both take the same path and body.
+
+- MCP: `call_extension` with `name: "explore"`, `path: "v1/runs"`, `method: "POST"`,
+  `body: "<json as text>"`.
+- CLI: `loupe ext call explore v1/runs -method POST -body '<json>'`. First
+  `export LOUPE_SESSION=<one id for the whole task>`, or the run is refused. The JSON
+  comes after a status line, a content type and a blank line; drop them with
+  `sed '1,/^$/d'`.
+
+Use one of the two for a whole task: they hold claims under different sessions, and
+explore only runs on a simulator you hold.
+
+If `list_extensions` (`loupe ext list`) doesn't show `explore`, ask the person before
+installing it: `loupe ext add explore -url https://github.com/bmcreations/explore`.
+
+## Before the first run
+
+1. Boot and claim a simulator, and install a simulator build: `boot`, `claim` and
+   `install` in either tool. If someone else holds it, use another. Never force it.
+2. The app needs `~/Library/Caches/loupe/explore/apps/<bundle id>.json`. Without it a
+   run answers 422.
+
+```json
+{"controllers": ["Checkout"], "controls": ["placeOrderButton"], "appGroups": []}
+```
+
+`controllers` are screens where nothing is pressed, `controls` single controls. An entry
+matches any name containing it, case sensitive.
+
+**Don't write an empty file to get past the 422.** Read the app's source for what spends
+money, messages someone, deletes data or changes an account. Show the person the list and
+which account and build will be used, and get a yes before the first run. Explore's
+own word list is English only and misses a button saying "Confirm".
+
+## Run
+
+```json
+{"target": "sim:<udid>", "package": "com.example.app", "steps": 200, "seconds": 300}
+```
+
+| Goal | Add |
+|---|---|
+| Find bugs | nothing. `fast` can hide them |
+| Cover many screens | `"fast": true` |
+| Map only, no pictures needed | `"fast": true, "headless": true`. The screen is black |
+| Screenshot each screen | `"holdOnNew": true` |
+| Go faster | `"targets": [...]` instead of `target`, up to 8 simulators you hold |
+| Another path | `"seed": 2` |
+
+Don't tap the simulator while it runs. Unknown fields are refused.
+
+## Follow it
+
+`GET v1/runs/<id>/steps?after=<n>&limit=50` waits up to 25 s for a step past `n`. Always
+send `limit`: both tools cut an answer at 64 KiB, which is about 90 steps. Go on from the
+last step's `n` until `status` is `stopped` and `steps` is empty. If you only need the result,
+poll `GET v1/runs/<id>`. `DELETE v1/runs/<id>` stops a run.
+
+With `holdOnNew`, a step with `"held": true` waits for you, 10 s at most. Take the
+screenshot, then `POST v1/runs/<id>/continue` with `{"step": <n>}`. `{"same": false}` means
+the picture may be of another screen. Use a script: a turn per screen is too slow.
+
+## Report
+
+From `GET v1/runs/<id>`:
+
+- `reason`: why it stopped. `nothing left to press` and `step budget` are normal ends.
+- `boundaries` with `"boundary": "lost"`: the app crashed or hung after that press. Give
+  `fromController` and `control.name`, and look for the report with `crashes`.
+- `boundary: "prompt"` is an iOS prompt that was declined; `blocked` is a screen from the
+  app file.
+- `skipped`: what was never pressed, and why. Say so, since those screens are untested.
+- `states`: how many different screens it found. It can't say how many the app has.
+
+Then release the simulator with `release`.
+
+## When it goes wrong
+
+| You see | Do |
+|---|---|
+| 422, no app file | Write one, as above |
+| 409 | Someone holds the simulator, or touched it. Use another or ask |
+| `send X-Loupe-Agent and X-Loupe-Session` | Set `LOUPE_SESSION` |
+| `the app opens on ..., which its app file blocks` | The first screen matches an entry. Narrow it |
+| `the library can't run here: missing ...` | This iOS version isn't supported. Report it, don't retry |
+| JSON that ends early | Send a smaller `limit` |
+
+All fields: https://github.com/bmcreations/explore/blob/main/docs/api.md

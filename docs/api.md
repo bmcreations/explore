@@ -1,15 +1,24 @@
 # API
 
-Call it through loupe at `https://<loupe>/api/ext/explore/`, with loupe's token
-and the `X-Loupe-Agent` and `X-Loupe-Session` that hold the simulators' claims.
-Errors are `{"error": "..."}`.
+There are three ways to make a call. All go through loupe and get the same answer.
+
+| From | A call | Who holds the claim |
+|---|---|---|
+| CLI | `loupe ext call explore v1/runs -method POST -body '{...}'` | `LOUPE_SESSION`, which must be set, and `LOUPE_AGENT` (`cli` by default) |
+| MCP | `call_extension` with `{"name": "explore", "path": "v1/runs", "method": "POST", "body": "{...}"}` | `loupe mcp`'s own session |
+| HTTP | `POST https://<loupe>/api/ext/explore/v1/runs` with loupe's token as `Authorization: Bearer` | the `X-Loupe-Agent` and `X-Loupe-Session` headers, both needed |
+
+The claim on each simulator must be yours or free. The CLI and the MCP tool print
+the status and content type above the body, and cut a body at 64 KiB. Steps are
+about 700 bytes each, so ask for them with `limit=50`, and fetch a long replay over
+HTTP. Errors are `{"error": "..."}`.
 
 | Call | What it does |
 |---|---|
-| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a simulator is held by someone else, marked hands off, just touched by a person, or in another run. 422 when the app has no app file. |
+| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a simulator is held by someone else, marked hands off, just touched by a person, or in another run. 422 when the app has no [app file](app-file.md). |
 | `GET /v1/runs` | The last 20 runs, oldest first. |
 | `GET /v1/runs/{id}` | One run's status. |
-| `GET /v1/runs/{id}/steps?after=<n>` | Steps past number `n`. Waits up to 25 s for one. |
+| `GET /v1/runs/{id}/steps?after=<n>&limit=<m>` | Steps past number `n`, at most `m` of them, or all without `limit`. Waits up to 25 s for one. `more` is true when `limit` left some out. |
 | `GET /v1/runs/{id}/replay` | What a finished run pressed, as the body of a new run. See [Replaying a run](#replaying-a-run). |
 | `POST /v1/runs/{id}/continue` | `{"step": n}` lets a held step go. |
 | `DELETE /v1/runs/{id}` | Stops a run. |
@@ -25,7 +34,7 @@ Errors are `{"error": "..."}`.
 | `warmupMs` | 3000 | From launch to the first look, at most 60000. |
 | `seed` | 1 | Varies the order of presses. |
 | `switches` | false | Press switches too. They can change saved settings. |
-| `fast` | false | Skip animations, the keyboard and web pages. See the README. |
+| `fast` | false | Skip animations, the keyboard and web pages. See [Modes](modes.md). |
 | `headless` | false | With `fast`, also stop drawing the app. Its screen stays black. |
 | `wipe` | false | Empty the app's data before the first launch. |
 | `holdOnNew` | false | Pause on each state seen for the first time. |
