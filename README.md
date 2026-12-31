@@ -37,7 +37,7 @@ loupe ext add explore -url https://github.com/bmcreations/explore
 ```
 
 **2. Say what it must not press.** A run is refused until your app has this file,
-at `~/Library/Caches/loupe/explore/apps/<bundle id>.json`:
+at `~/Library/Application Support/loupe/explore/apps/<bundle id>.json`:
 
 ```json
 {

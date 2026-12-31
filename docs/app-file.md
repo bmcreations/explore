@@ -1,7 +1,8 @@
 # Protect your app
 
 Explore presses whatever it finds, so it won't start until you have said what it
-must leave alone. Write `~/Library/Caches/loupe/explore/apps/<bundle id>.json`:
+must leave alone. Write
+`~/Library/Application Support/loupe/explore/apps/<bundle id>.json`:
 
 ```json
 {
@@ -56,3 +57,16 @@ A run's `skipped` lists every control it left alone and why.
 
 Files in [`apps/`](../apps) are merged with yours, so your file can add to one and
 can't loosen it.
+
+## Keep it with your app
+
+To review the file with your code and share it with your team, keep it in the app's
+repo and link to it. From the repo:
+
+```sh
+dir="$HOME/Library/Application Support/loupe/explore/apps"
+mkdir -p "$dir" && ln -s "$PWD/explore.json" "$dir/com.example.app.json"
+```
+
+Files in `~/Library/Caches/loupe/explore/apps/`, where explore first kept them, are
+still read. Move them, because macOS may empty that folder.

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -175,20 +176,27 @@ func TestNumbersAreCheckedWhenTheAppFileHasOne(t *testing.T) {
 
 func TestYourAppFilesAreReadInEveryInstall(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	mine := filepath.Join(defaultDataDir(), "apps")
-	if err := os.MkdirAll(mine, 0o755); err != nil {
-		t.Fatal(err)
+	write := func(dir, controller string) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "com.example.app.json"), []byte(`{"controllers":["`+controller+`"]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(mine, "com.example.app.json"), []byte(`{"controllers":["Checkout"]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(yourAppsDir(), "Checkout")
+	write(filepath.Join(defaultDataDir(), "apps"), "Wallet") // where they used to go
 	for _, dataDir := range []string{defaultDataDir(), t.TempDir()} {
-		f, err := appFiles{dirs: appDirs(t.TempDir(), dataDir)}.load("com.example.app")
+		files := appFiles{dirs: appDirs(t.TempDir(), dataDir)}
+		f, err := files.load("com.example.app")
 		if err != nil {
 			t.Fatalf("data in %s: %v", dataDir, err)
 		}
-		if len(f.Controllers) != 1 || f.Controllers[0] != "Checkout" {
+		if !slices.Equal(f.Controllers, []string{"Wallet", "Checkout"}) {
 			t.Errorf("data in %s: controllers %v", dataDir, f.Controllers)
+		}
+		if _, err := files.load("no.file"); err == nil || !strings.Contains(err.Error(), yourAppsDir()) {
+			t.Errorf("data in %s: a missing file is asked for elsewhere: %v", dataDir, err)
 		}
 	}
 }

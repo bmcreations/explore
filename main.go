@@ -21,7 +21,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:18493", "listen address; loopback only")
 	loupeURL := flag.String("loupe", "https://localhost:18456", "loupe base URL")
 	src := flag.String("src", defaultSrcDir(), "directory holding ios/ and apps/")
-	dataDir := flag.String("data-dir", defaultDataDir(), "where the built library, your own app files and run logs live")
+	dataDir := flag.String("data-dir", defaultDataDir(), "where the built library and run logs live")
 	name := flag.String("name", "explore", "name to register with loupe")
 	flag.Parse()
 
@@ -69,15 +69,21 @@ func loupeToken() string {
 	return strings.TrimSpace(string(b))
 }
 
-// appDirs lists where app files are read from. Your own go in the default data
-// directory in every install: loupe gives a managed extension another data
-// directory, and deletes that one when the extension is removed.
+// appDirs lists where app files are read from. Your own go in loupe's config
+// directory, the last one here and the one a refused run names. Not under
+// Caches, which macOS may empty. The data directories are where they used to go.
+// They are still read, so that nobody's block list shrinks with an upgrade.
 func appDirs(src, dataDir string) []string {
-	dirs := []string{filepath.Join(src, "apps")}
+	dirs := []string{filepath.Join(src, "apps"), filepath.Join(defaultDataDir(), "apps")}
 	if dataDir != defaultDataDir() {
 		dirs = append(dirs, filepath.Join(dataDir, "apps"))
 	}
-	return append(dirs, filepath.Join(defaultDataDir(), "apps"))
+	return append(dirs, yourAppsDir())
+}
+
+func yourAppsDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library/Application Support/loupe/explore/apps")
 }
 
 func defaultDataDir() string {

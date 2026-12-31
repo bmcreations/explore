@@ -29,8 +29,8 @@ installing it: `loupe ext add explore -url https://github.com/bmcreations/explor
 
 1. Boot and claim a simulator, and install a simulator build: `boot`, `claim` and
    `install` in either tool. If someone else holds it, use another. Never force it.
-2. The app needs `~/Library/Caches/loupe/explore/apps/<bundle id>.json`. Without it a
-   run answers 422.
+2. The app needs `~/Library/Application Support/loupe/explore/apps/<bundle id>.json`
+   (quote the path, it has a space). Without it a run answers 422.
 
 ```json
 {"controllers": ["Checkout"], "controls": ["placeOrderButton"], "appGroups": []}
