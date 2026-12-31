@@ -500,7 +500,7 @@ static Snap *readTree(BOOL controls, Act *only, uint64_t still, BOOL remember) {
     s.acts = [NSMutableArray array];
     s.top = topController();
     s.controller = NSStringFromClass(s.top.class) ?: @"";
-    s.moving = controllersMoving(s.top) || animationsPending();
+    s.moving = controllersMoving(s.top) || animationsPending() || answersPending();
     // Drawn by another process, even where fast mode never starts it: having
     // nothing to press here doesn't mean the screen is still to come.
     s.remote = gFastReads && ([s.top isKindOfClass:UIActivityViewController.class] || [s.top isKindOfClass:NSClassFromString(@"PHPickerViewController")]);

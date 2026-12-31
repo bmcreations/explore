@@ -51,6 +51,7 @@ void idleQueues(NSString *labels);      // fast mode's, before the app's code: t
 void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing);
 void hooksStarted(void);               // fast mode's clock starts running ahead
 BOOL animationsPending(void);
+BOOL answersPending(void);
 void wipeData(NSString *groups);
 
 // Frames.m, for fast mode when the app is drawn
