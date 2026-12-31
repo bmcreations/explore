@@ -945,6 +945,31 @@ func TestARunReadsTheCallersProject(t *testing.T) {
 	w.finish(st.ID)
 }
 
+func TestPreviewMatchingModeChanged(t *testing.T) {
+	w := newWorld(t, `{"controllers":[],"screens":[]}`, nil)
+	repo := t.TempDir()
+	path := filepath.Join(repo, projectFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"packages":["a.b"],"controllers":["CartVC"],"screens":["Cart"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var preview struct{ Digest string }
+	project := fmt.Sprintf(`,"project":%q`, repo)
+	body := `{"package":"a.b","target":"` + simA + `"` + project + `}`
+	if code := w.call("POST", "/v1/protections/preview", body, &preview); code != 200 || preview.Digest == "" {
+		t.Fatalf("outside preview answered %d: %+v", code, preview)
+	}
+	hooked := runBody(project + fmt.Sprintf(`,"digest":%q`, preview.Digest))
+	if code := w.call("POST", "/v1/runs", hooked, nil); code != 409 {
+		t.Fatalf("hooked start answered %d, want 409", code)
+	}
+	if _, err := os.Stat(filepath.Join(w.dir, "runs")); !os.IsNotExist(err) || w.claims != 0 {
+		t.Fatal("mode mismatch reached log creation or a claim")
+	}
+}
+
 func TestPreviewProtections(t *testing.T) {
 	w := newWorld(t, `{"controllers":["Account"],"controls":["Import"]}`, map[string]screen{"Home": {"Edit": "Form"}})
 	repo := t.TempDir()
