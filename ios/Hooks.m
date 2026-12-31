@@ -215,11 +215,38 @@ QUIET(_os_log_fault_impl)
 int kdebug_trace(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static int trace(uint32_t code, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return gQuiet ? 0 : kdebug_trace(code, a, b, c, d); }
 
+// An app can log to a file of its own as well, on a queue that keeps a core busy.
+// Queues the app file names are made as usual and never run. The first label is
+// stored before the app's code starts, and none changes after that.
+static NSArray<NSData *> *gIdle;
+
+void idleQueues(NSString *labels) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSString *l in [labels componentsSeparatedByString:@","])
+        if (l.length) [all addObject:[l dataUsingEncoding:NSUTF8StringEncoding]];
+    gIdle = all.count ? all : nil;
+}
+NS_RETURNS_RETAINED static dispatch_queue_t idle(dispatch_queue_t q, const char *label) {
+    for (NSData *l in label ? gIdle : nil)
+        if (!strncmp(label, l.bytes, l.length)) {
+            dispatch_suspend(q);
+            (void)CFBridgingRetain(q); // a suspended queue must not be freed
+            break;
+        }
+    return q;
+}
+NS_RETURNS_RETAINED static dispatch_queue_t makeQueue(const char *label, dispatch_queue_attr_t a) {
+    return idle(dispatch_queue_create(label, a), label);
+}
+NS_RETURNS_RETAINED static dispatch_queue_t makeQueueOn(const char *label, dispatch_queue_attr_t a, dispatch_queue_t target) {
+    return idle(dispatch_queue_create_with_target(label, a, target), label);
+}
+
 __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *ours, *theirs; } kSwaps[] = {
     { arm, mk_timer_arm }, { armLeeway, mk_timer_arm_leeway }, { asyncF, dispatch_async_f }, { userByID, getpwuid_r },
     { logs, os_log_type_enabled }, { signs, os_signpost_enabled }, { trace, kdebug_trace }, { _os_log_impl_quiet, _os_log_impl },
     { _os_log_debug_impl_quiet, _os_log_debug_impl }, { _os_log_error_impl_quiet, _os_log_error_impl },
-    { _os_log_fault_impl_quiet, _os_log_fault_impl },
+    { _os_log_fault_impl_quiet, _os_log_fault_impl }, { makeQueue, dispatch_queue_create }, { makeQueueOn, dispatch_queue_create_with_target },
 };
 
 static void findFrameTimers(void) {
@@ -270,6 +297,21 @@ static void noTransitions(void) {
     hook(nav, NSStringFromSelector(set), ^(id me, id all, BOOL animated) { oldSet(me, set, all, NO); });
     hook(any, NSStringFromSelector(present), ^(id me, id c, BOOL animated, id done) { oldPresent(me, present, c, NO, done); });
     hook(any, NSStringFromSelector(dismiss), ^(id me, BOOL animated, id done) { oldDismiss(me, dismiss, NO, done); });
+}
+
+// A spinner is drawn again for every frame for as long as it is on screen, and
+// never settles anything. Each animation without an end stays on its first frame.
+static const float kEndless = 1e6; // UIKit and SwiftUI write "forever" as different very large numbers
+static void noEndlessAnimations(void) {
+    SEL add = @selector(addAnimation:forKey:);
+    void (*old)(id, SEL, CAAnimation *, NSString *) = (void *)class_getMethodImplementation(CALayer.class, add);
+    hook(CALayer.class, NSStringFromSelector(add), ^(id me, CAAnimation *a, NSString *key) {
+        if (a.repeatCount > kEndless || a.repeatDuration > kEndless) {
+            a = [a copy];
+            a.speed = 0, a.repeatCount = 1, a.repeatDuration = 0;
+        }
+        old(me, add, a, key);
+    });
 }
 
 static void noKeyboard(void) {
@@ -416,6 +458,7 @@ void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing) {
     noOtherProcesses();
     [UIView setAnimationsEnabled:NO];
     noTransitions();
+    noEndlessAnimations();
     if (gHeadless) noPictures();
     hurryLayers();
     [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil

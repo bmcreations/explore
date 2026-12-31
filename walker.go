@@ -33,7 +33,7 @@ type hold struct {
 	same    chan bool
 }
 
-// walker drives one simulator. Its loop owns every field but the ones marked.
+// walker drives one device. Its loop owns every field but the ones marked.
 type walker struct {
 	run    *run
 	target string
@@ -46,15 +46,24 @@ type walker struct {
 	atCtl      string
 	atSig      string
 	joined     bool // counted towards the start
-	prompted   bool // an iOS prompt was already given its chance to go away
+	prompted   bool // a system prompt was already given its chance to go away
 	relaunches int
 	barren     int
+
+	// Read as a tree, a screen still lists the buttons under a view that covers
+	// them, and pressing those does nothing.
+	changed bool            // a press changed this screen without leaving it
+	came    map[string]bool // controls first seen with that change: the cover's own
+	dead    []move          // what did nothing since
+	covered bool            // so much that the screen must be covered
 
 	list    []press   // what is left of a replay
 	missing time.Time // since when the list's next control hasn't been there
 	looking bool      // asked for another look because of that
 	entry   *press    // the list's entry that was pressed last
 	gone    int       // how often its control changed before the press
+
+	appName string // a simulator's name for the app, see outside.active; only that goroutine uses it
 
 	claimed time.Time // when the claim the run started with was made; set before the loop
 
@@ -91,7 +100,7 @@ func (w *walker) loop() {
 	wait := w.firstWait()
 	for {
 		o, err := w.next(wait)
-		wait = w.run.t.Silent
+		wait = w.silence()
 		if err == nil {
 			var out *reply
 			if out, err = w.handle(o); err == nil && out != nil {
@@ -123,23 +132,45 @@ func (w *walker) firstWait() time.Duration {
 	return w.run.t.Connect + time.Duration(*w.run.req.WarmupMs)*time.Millisecond
 }
 
-// launch starts the app through loupe with this extension named, and waits for
-// the library to call back. false means the run is over.
+// silence is how long the app may take over one step. From outside, a reset is
+// a launch with its warm-up, and a look gives up by itself first.
+func (w *walker) silence() time.Duration {
+	if w.run.req.Hook {
+		return w.run.t.Silent
+	}
+	return 4*w.run.t.Silent + time.Duration(*w.run.req.WarmupMs)*time.Millisecond
+}
+
+// open starts the app through loupe, along with these extensions. Loupe takes
+// null for every extension there is.
+func (w *walker) open(ctx context.Context, with []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return w.run.loupe.launch(ctx, w.run.who, w.target, w.run.req.Package, append([]string{}, with...))
+}
+
+// launch starts the app. With the hook, loupe is told to load this extension
+// too, and the library in the app calls back. false means the run is over.
 func (w *walker) launch(wipe bool) bool {
 	r := w.run
 	if w.conn != nil {
 		w.conn.close()
 		w.conn = nil
 	}
-	r.mu.Lock()
-	w.token, w.expecting, w.wiping = randomHex(16), true, wipe
-	r.mu.Unlock()
-	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Minute)
-	defer cancel()
-	err := r.loupe.launch(ctx, r.who, w.target, r.req.Package, append([]string{r.name}, r.req.With...))
-	if err != nil {
+	with := r.req.With
+	if r.req.Hook {
+		r.mu.Lock()
+		w.token, w.expecting, w.wiping = randomHex(16), true, wipe
+		r.mu.Unlock()
+		with = append([]string{r.name}, with...)
+	}
+	if err := w.open(r.ctx, with); err != nil {
 		r.stop(fmt.Sprintf("launching on %s: %v", w.target, err))
 		return false
+	}
+	if !r.req.Hook {
+		w.conn = w.connectOutside()
+		return true
 	}
 	for {
 		select {
@@ -305,6 +336,9 @@ func (w *walker) handle(o *observation) (*reply, error) {
 			}
 		}
 	}
+	if (!r.req.Hook || w.android()) && r.req.Replay == nil {
+		w.cover(o, s.Gone)
+	}
 	s.New = !r.brain.keys[key]
 	r.brain.keys[key], r.brain.sigs[o.Sig] = true, true
 	w.pressing = blocked == "" && (w.pressing || s.New)
@@ -354,6 +388,56 @@ func (w *walker) handle(o *observation) (*reply, error) {
 	return w.decide(o, was)
 }
 
+const maxDead = 3
+
+// cover looks for a screen that something was put on top of. The controls that
+// did nothing there get another try, from the start.
+func (w *walker) cover(o *observation, gone bool) {
+	c, b := w.last.control, w.run.brain
+	switch {
+	case c == nil || o.Controller != w.atCtl:
+		w.changed, w.dead = false, nil
+	case gone:
+	case o.Sig != w.atSig:
+		w.changed, w.dead, w.came = c.Kind != "scroll", nil, map[string]bool{}
+		for i := range o.Controls {
+			if name := o.Controls[i].Name; !b.known[o.Controller][name] {
+				w.came[name] = true
+			}
+		}
+	case w.changed:
+		w.dead = append(w.dead, w.last)
+	}
+	if len(w.dead) == maxDead {
+		w.uncover()
+	}
+}
+
+// uncover gives what did nothing on this screen another try, and says whether
+// there was any. A control gets only one: when it does nothing again, it is the
+// control and not a cover.
+func (w *walker) uncover() bool {
+	b := w.run.brain
+	var back []string
+	for _, m := range w.dead {
+		k := controlKey(w.atCtl, m.control.Name)
+		if b.again[k] {
+			w.changed, w.dead = false, nil
+			return false
+		}
+		if m.fresh && !w.came[m.control.Name] {
+			back = append(back, k)
+		}
+	}
+	for _, k := range back {
+		b.again[k] = true
+		delete(b.tried, k)
+	}
+	w.covered = len(back) > 0
+	w.changed, w.dead = false, nil
+	return w.covered
+}
+
 // await holds the walk until the caller releases it, then looks again.
 func (w *walker) await(h *hold) (*observation, error) {
 	select {
@@ -374,7 +458,7 @@ func (w *walker) await(h *hold) (*observation, error) {
 		h.same <- false
 		return nil, errLost
 	}
-	o, err := w.next(w.run.t.Silent)
+	o, err := w.next(w.silence())
 	if err != nil {
 		h.same <- false
 	}
@@ -418,13 +502,13 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		// something. This one keeps walking meanwhile, but not while a step is
 		// held: that can take long, and would use up the steps.
 		held := false
-		if r.req.Replay == nil && len(r.brain.frontier()) == 0 && (o.Remote || !r.brain.offers(o, usable)) && r.issued < r.req.Steps {
+		if r.req.Replay == nil && len(r.brain.frontier()) == 0 && (o.Remote || !r.brain.offers(o, usable)) && !w.covered && r.issued < r.req.Steps {
 			busy := false
 			for _, other := range r.walkers {
 				busy = busy || other.pressing
 				held = held || other.hold != nil
 			}
-			if !busy && !held {
+			if !busy && !held && !w.uncover() {
 				r.stopLocked("nothing left to press")
 			}
 		}
@@ -471,7 +555,9 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 		r.mu.Unlock()
 		return &reply{Op: "stop"}, nil
 	}
-	if r.req.Replay == nil && !o.Remote { // another process's view covers the app
+	covered := w.covered
+	w.covered = false
+	if r.req.Replay == nil && !o.Remote && !covered { // another process's view covers the app
 		pick, fresh = w.policy.choose(r.brain, o, usable, was == "reset")
 	}
 	if pick == nil && was == "reset" {
@@ -499,7 +585,7 @@ func (w *walker) decide(o *observation, was string) (*reply, error) {
 // is last: it is the only button on an alert that asks nothing.
 var dismissals = []string{"Don’t Allow", "Don't Allow", "Not Now", "Cancel", "Close", "OK"}
 
-// prompt deals with iOS covering the app: a permission alert, a passcode
+// prompt deals with the system covering the app: a permission alert, a passcode
 // sheet, another app. Nothing is pressed in the app until it is active again.
 func (w *walker) prompt() (*reply, error) {
 	r := w.run
@@ -509,26 +595,29 @@ func (w *walker) prompt() (*reply, error) {
 		w.boundaryLocked("prompt")
 	}
 	r.mu.Unlock()
-	if w.prompted {
+	again := w.prompted
+	w.prompted = true
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+	declined, err := r.loupe.decline(ctx, r.who, w.target)
+	if errors.Is(err, errPerson) {
+		r.stop(fmt.Sprintf("%s shows a prompt that loupe leaves to a person", w.target))
+		return nil, errStopped
+	}
+	// Android brings a prompt that is still up to the front instead of launching
+	// the app under it, so even one too many is declined first. Without the hook
+	// it can be another app, which won't go away by itself.
+	if again || !declined && !r.req.Hook {
 		if !w.relaunch() {
 			return nil, errStopped
 		}
 		return nil, nil
 	}
-	w.prompted = true
-	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-	defer cancel()
-	if labels, err := r.loupe.promptLabels(ctx, r.who, w.target); err == nil {
-		for _, text := range dismissals {
-			if labels[text] && r.loupe.tapText(ctx, r.who, w.target, text) == nil {
-				break
-			}
-		}
-	}
 	return &reply{Op: "observe", Ms: r.t.Dismiss.Milliseconds()}, nil
 }
 
-// agentConn is the open connection from the library inside one launch.
+// agentConn is one launch of the app: the open connection from the library
+// inside it, or outside, which speaks the same way.
 type agentConn struct {
 	token string
 	in    chan *observation // closed when the app goes away

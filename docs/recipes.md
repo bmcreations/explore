@@ -8,8 +8,9 @@ The calls below are paths under explore. Send them whichever way suits you:
 | An agent over MCP | `call_extension` with `name: "explore"`, `path`, `method`, `body` |
 | Code | `https://localhost:18456/api/ext/explore/<path>`, see [API](api.md) |
 
-All of them need the simulator booted, claimed by you and with the app installed,
-as in the [quick start](../README.md#quick-start).
+All of them need the simulator or emulator booted, claimed by you and with the app
+installed, as in the [quick start](../README.md#quick-start). For an emulator the target
+is `avd:<name>`.
 
 ## Find crashes
 
@@ -17,7 +18,9 @@ as in the [quick start](../README.md#quick-start).
 POST v1/runs  {"target": "sim:<udid>", "package": "com.example.app", "steps": 1000, "seconds": 900}
 ```
 
-Leave `fast` off, since it hides bugs in animation, the keyboard and web pages.
+Leave `hook` and `fast` off to test the app as people get it. `hook` gets through more
+screens in the time, and `fast` more still, but `fast` hides bugs in animation, the
+keyboard and web pages.
 When the run has stopped, read `boundaries` in `GET v1/runs/<id>`. One with
 `"boundary": "lost"` is a press after which the app crashed or stopped answering:
 `fromController` is the screen and `control` is what was pressed. `loupe crashes
@@ -41,14 +44,15 @@ POST v1/runs  {"target": "sim:<udid>", "package": "com.example.app", "holdOnNew"
    answer is `{"same": false}`, the app had moved on, so drop that picture.
 4. Stop when `status` is `stopped` and no steps are left.
 
-A step held for 10 s ends the run, so do this in a script, not by hand. `fast` works
-here, but `headless` gives black pictures.
+A step held for 10 s ends the run, so do this in a script, not by hand. `hook` and
+`fast` work here, but `headless` gives black pictures.
 
 ## Map the app
 
-Run with `fast`, and read all the steps. Each `press` is an arrow from `from` to `to`,
-labelled by `control.name`. `fromController` and `controller` are the class names of
-the two screens.
+On iOS, run with `"hook": true, "fast": true`. On Android, `hook` alone if the build is
+debuggable. Read all the steps. Each `press` is an arrow from `from` to `to`,
+labelled by `control.name`. `fromController` and `controller` name the two
+screens: by view controller class with the hook on iOS, otherwise by title.
 
 ## Replay a walk on a new build
 
@@ -61,7 +65,7 @@ the two screens.
      -H "Authorization: Bearer $(cat ~/Library/Caches/loupe/token)" > walk.json
    ```
 
-2. Install the new build and post the file with your simulator added:
+2. Install the new build and post the file with your device added:
 
    ```sh
    jq '.targets = ["sim:<udid>"]' walk.json |
@@ -74,6 +78,7 @@ the two screens.
    first miss in a row is the one to look at, since those after it are often on a
    screen that never opened.
 
-Content that comes from a network can cause a miss with nothing broken, so replay the
+The file keeps the kind of run it was recorded with, since `hook` changes what screens
+and controls are called on iOS. Content that comes from a network can cause a miss with nothing broken, so replay the
 old build once first to see how many it has.
 [Replaying a run](api.md#replaying-a-run) has the details.

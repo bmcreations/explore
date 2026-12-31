@@ -8,14 +8,14 @@ There are three ways to make a call. All go through loupe and get the same answe
 | MCP | `call_extension` with `{"name": "explore", "path": "v1/runs", "method": "POST", "body": "{...}"}` | `loupe mcp`'s own session |
 | HTTP | `POST https://<loupe>/api/ext/explore/v1/runs` with loupe's token as `Authorization: Bearer` | the `X-Loupe-Agent` and `X-Loupe-Session` headers, both needed |
 
-The claim on each simulator must be yours or free. The CLI and the MCP tool print
+The claim on each device must be yours or free. The CLI and the MCP tool print
 the status and content type above the body, and cut a body at 64 KiB. Steps are
 about 700 bytes each, so ask for them with `limit=50`, and fetch a long replay over
 HTTP. Errors are `{"error": "..."}`.
 
 | Call | What it does |
 |---|---|
-| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a simulator is held by someone else, marked hands off, just touched by a person, or in another run. 422 when the app has no [app file](app-file.md). |
+| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a device is held by someone else, marked hands off, just touched by a person, or in another run. 422 when the app has no [app file](app-file.md). |
 | `GET /v1/runs` | The last 20 runs, oldest first. |
 | `GET /v1/runs/{id}` | One run's status. |
 | `GET /v1/runs/{id}/steps?after=<n>&limit=<m>` | Steps past number `n`, at most `m` of them, or all without `limit`. Waits up to 25 s for one. `more` is true when `limit` left some out. |
@@ -27,19 +27,20 @@ HTTP. Errors are `{"error": "..."}`.
 
 | Field | Default | |
 |---|---|---|
-| `target` or `targets` | | One simulator, or up to eight that share one map: `sim:<udid>`. |
-| `package` | | The app's bundle ID. It must be installed. |
+| `target` or `targets` | | One device, or up to eight of one platform that share one map: `sim:<udid>` or `avd:<name>`. |
+| `package` | | The app's bundle ID or Android package. It must be installed. |
 | `project` | the folder `loupe ext call` runs in | The app's repo, to read its [app file](app-file.md#where-to-put-it) from. A full path, or with `loupe ext call` a relative one. 422 when you name one whose file is missing or is for other apps. |
-| `steps` | 400 | Step budget across all simulators, at most 20000. Launches, relaunches and changes the app makes by itself don't count towards it. |
-| `seconds` | 300 | Time limit from the moment every simulator is ready, at most 3600. |
+| `hook` | false | Load a library into the app and work from inside it. On Android the app must be debuggable. See [Modes](modes.md#from-outside-or-with-the-hook). |
+| `steps` | 400 | Step budget across all devices, at most 20000. Launches, relaunches and changes the app makes by itself don't count towards it. |
+| `seconds` | 300 | Time limit from the moment every device is ready, at most 3600. |
 | `warmupMs` | 3000 | From launch to the first look, at most 60000. |
 | `seed` | 1 | Varies the order of presses. |
 | `switches` | false | Press switches too. They can change saved settings. |
-| `fast` | false | Skip animations, the keyboard and web pages. See [Modes](modes.md). |
-| `headless` | false | With `fast`, also stop drawing the app. Its screen stays black. |
-| `wipe` | false | Empty the app's data before the first launch. |
+| `fast` | false | On a simulator with `hook`, skip animations, the keyboard and web pages. See [Modes](modes.md#fast). |
+| `headless` | false | On a simulator with `hook` and `fast`, also stop drawing the app. Its screen stays black. |
+| `wipe` | false | On a simulator with `hook`, empty the app's data before the first launch. |
 | `holdOnNew` | false | Pause on each state seen for the first time. |
-| `replay` | | Press exactly these, one list per simulator, instead of choosing. |
+| `replay` | | Press exactly these, one list per device, instead of choosing. |
 | `with` | | Other loupe extensions to load in the same launch. |
 
 ## Status
@@ -54,17 +55,21 @@ HTTP. Errors are `{"error": "..."}`.
 
 - `status` is `starting`, `running` or `stopped`, and `reason` says why it stopped.
 - `appFiles` lists the files that said what to leave alone.
-- `states` counts distinct pairs of view controller and reachable controls, known
-  by their accessibility identifiers. Text, list contents and switch positions
-  don't make a new one, except on a screen where no control has an identifier:
-  there the controls are known by their labels.
+- `states` counts distinct pairs of a `controller`, as in the steps below, and
+  reachable controls, known by their accessibility identifiers. Text, list
+  contents and switch positions don't make a new one, except on a screen where no
+  control has an identifier: there the controls are known by their labels.
 - `looks` counts distinct screens with text and switch positions included, so it
   is usually the larger number. See [Counting screens](#counting-screens).
 - `missed` counts the entries of a replay that were never pressed.
-- `elapsedMs` runs from the moment every simulator is ready to the last step, so
+- `elapsedMs` runs from the moment every device is ready to the last step, so
   it leaves out the launch and the warm-up.
 - `skipped` lists each control that was not pressed and why: `app file`, `text`
-  (risky, or too long to read whole), `destructive`, `alert text` or `switch`.
+  (risky, or too long to read whole), `destructive`, `alert text` or `switch`, and
+  on Android or without the hook also `alert`, `link`, `text field` or `web page`.
+  On Android `cut off` is a row that only ever showed in part, at the edge of its
+  list, where some of its text can be missing. `not found again` is a control the
+  walk saw, left for later and gave up looking for.
 - `boundaries` repeats the steps that met one.
 
 ## Steps
@@ -80,6 +85,9 @@ HTTP. Errors are `{"error": "..."}`.
 - `action` is `launch`, `press`, `scroll`, `reset` (back to the first screen),
   `relaunch`, `change` for something the app did by itself, or `dismiss` when a
   replay closed what covered the screen of its next entry.
+- `controller` and `fromController` are view controller classes on iOS with the
+  hook. Otherwise they are the screen's title or, if it has none, the identifiers
+  in its bars, and on Android the activity comes first.
 - `from` and `to` are state keys. They are the same from one run to the next for
   the same build, so a caller can store them.
 - `new` is set the first time a run sees the state.
@@ -87,15 +95,15 @@ HTTP. Errors are `{"error": "..."}`.
   replay tries that entry again.
 - `missed` means a replay's control wasn't there, or was `gone` three times, and
   nothing was pressed.
-- `timeout` means the screen was still moving after 1.5 s.
-- `boundary` is `prompt` (iOS covered the app), `blocked` (a controller the app
-  file names) or `lost` (the app crashed or stopped answering). The control that
-  led there is on the step. It is not pressed again, except once after a first
-  prompt.
+- `timeout` means the screen was still moving after 1.5 s, or 5 s without the hook.
+- `boundary` is `prompt` (the system or another app covered it), `blocked` (a
+  controller or screen the app file names) or `lost` (the app crashed or stopped
+  answering). The control that led there is on the step. It is not pressed again,
+  except once after a first prompt.
 
 ## Capturing each new state
 
-With `holdOnNew`, a step with `"held": true` stops that simulator until you
+With `holdOnNew`, a step with `"held": true` stops that device until you
 answer. Take your screenshot, then `POST /v1/runs/{id}/continue` with the step's
 number. The answer is `{"same": true}` if the app still showed that state when
 you released it, and `false` if it had moved on and the capture may be of
@@ -107,7 +115,7 @@ Two walks of one app differ, because each chooses its presses as it goes. To
 time two setups on the same work, record one walk and replay it on both.
 
 `GET /v1/runs/{id}/replay` answers with the body of a new run: the package, the
-options and what each simulator pressed. Add `targets`, one per list, and post it
+options and what each device pressed. Add `targets`, one per list, and post it
 to `/v1/runs`. An entry looks like this:
 
 ```json
@@ -117,10 +125,11 @@ to `/v1/runs`. An entry looks like this:
 
 - `action` is `press`, `scroll` or `reset`. A reset goes back to the first screen
   and has no control.
-- `on` is the view controller and `name` the control on it. Explore finds the
+- `on` is the `controller` and `name` the control on it. Explore finds the
   control by these two. The number after `#` tells apart controls on the screen
   that would otherwise have the same name.
-- `label`, and `at`, the control's centre in points, are for other tools.
+- `label`, and `at`, the control's centre, are for other tools. `at` is in points
+  on iOS with the hook, else in the device's pixels.
 
 If something is presented over the entry's screen, such as a tip that appeared
 late, the replay closes it first. A control that changes just before its press is
@@ -154,3 +163,8 @@ hash, taken once the screen has settled or when the step times out, of:
 Positions, colours and pictures are not in it, so two screens that differ only in
 those count as one. The same list scrolled to rows with other text is a different
 screen, and so is one with a switch flipped.
+
+That is with the hook on iOS. Otherwise a `sig` covers every node of the
+accessibility tree that is on the screen: its depth, class, identifier, texts and
+value, and whether it is checked, selected, focused or disabled. Don't compare
+`looks` from the two kinds of run.

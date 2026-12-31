@@ -35,20 +35,22 @@ func TestAppFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for pkg, body := range map[string]string{"none": "", "nokey": `{}`, "empty": `{"controllers":[""]}`, "typo": `{"controllers":[],"control":["x"]}`} {
+	for pkg, body := range map[string]string{"none": "", "nokey": `{}`, "empty": `{"controllers":[""]}`, "typo": `{"controllers":[],"control":["x"]}`,
+		"allqueues": `{"controllers":[],"idleQueues":[""]}`, "twoqueues": `{"controllers":[],"idleQueues":["a,b"]}`,
+		"nulqueue": `{"controllers":[],"idleQueues":["a\u0000"]}`} {
 		if body != "" {
 			write(shipped, pkg, body)
 		}
-		if _, err := files.load(pkg, "", ""); err == nil {
+		if _, err := files.load(pkg, "", "", true); err == nil {
 			t.Errorf("%s: loaded", pkg)
 		}
 	}
-	if _, err := files.load("../shipped/none", "", ""); err == nil || !strings.Contains(err.Error(), "bundle ID") {
+	if _, err := files.load("../shipped/none", "", "", true); err == nil || !strings.Contains(err.Error(), "bundle ID") {
 		t.Errorf("a path passed for a package: %v", err)
 	}
-	write(shipped, "a.b", `{"controllers":["Checkout"],"controls":["Import"]}`)
-	write(mine, "a.b", `{"controllers":["Wallet"],"appGroups":["group.a"]}`)
-	f, err := files.load("a.b", "", "")
+	write(shipped, "a.b", `{"controllers":["Checkout"],"controls":["Import"],"idleQueues":["log"]}`)
+	write(mine, "a.b", `{"controllers":["Wallet"],"appGroups":["group.a"],"idleQueues":["trace"]}`)
+	f, err := files.load("a.b", "", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +61,9 @@ func TestAppFiles(t *testing.T) {
 	}
 	if f.blockedController(&observation{Controller: "Home"}) != "" {
 		t.Error("Home is blocked")
+	}
+	if got := strings.Join(f.IdleQueues, ","); got != "log,trace" {
+		t.Errorf("idle queues %q", got)
 	}
 }
 
@@ -136,10 +141,16 @@ func TestAControlThatStaysAwayIsGivenUp(t *testing.T) {
 		if len(b.frontier()) != 1 {
 			t.Fatal("it was given up too early")
 		}
+		if l := b.lost(); len(l) != 0 {
+			t.Fatalf("%v is still looked for", l)
+		}
 		p.choose(b, o, []*control{{Name: "a"}}, true)
 	}
 	if len(b.frontier()) != 0 {
 		t.Error("the walk still looks for it")
+	}
+	if l := b.lost(); !slices.Equal(l, []skipped{{"Home", "rare", "not found again"}}) {
+		t.Errorf("given up on %v", l)
 	}
 	if got, fresh := p.choose(b, o, []*control{{Name: "a"}, {Name: "rare"}}, false); got == nil || got.Name != "rare" || !fresh {
 		t.Errorf("chose %+v, want the control that turned up again", got)
@@ -166,6 +177,32 @@ func TestARowFurtherDownIsNotGivenUpEarly(t *testing.T) {
 	}
 }
 
+func TestRowsLeftFurtherDownAreGoneBackFor(t *testing.T) {
+	scroll := control{Name: "SCROLL|List at a", Kind: "scroll"}
+	top := &observation{Controller: "List", Sig: "top", Controls: []control{scroll}}
+	home := &control{Name: "BACK", Kind: "back"}
+	b, p := newBrain(), newPolicy(1, 0)
+	p.down = true
+	b.see(&observation{Controller: "Home"}, []*control{{Name: "list"}})
+	b.see(top, []*control{&scroll, home})
+	b.see(&observation{Controller: "List", Sig: "end"}, []*control{{Name: "z"}})
+	for _, k := range []string{controlKey("Home", "list"), controlKey("List", scroll.Name), controlKey("List", "BACK")} {
+		b.tried[k] = true
+	}
+	b.led("Home", "list", "List")
+	b.led("List", "BACK", "Home")
+	b.led("List", scroll.Name, "List")
+	for i := range maxMissed - 1 {
+		if got, _ := p.choose(b, top, []*control{home, &scroll}, false); got == nil || got.Kind != "scroll" {
+			t.Fatalf("visit %d: chose %+v, not the way down to z", i+1, got)
+		}
+	}
+	b.tried[controlKey("List", "z")] = true
+	if b.elsewhere(top) {
+		t.Error("nothing is left further down")
+	}
+}
+
 func TestNumbersAreCheckedWhenTheAppFileHasOne(t *testing.T) {
 	for entry, want := range map[string]bool{"Continue#1": true, "#2": true, "3": true, "Continue": false, "Pay 3": false} {
 		if got := (&appFile{Controls: []string{"x", entry}}).numbers(); got != want {
@@ -188,15 +225,43 @@ func TestYourAppFilesAreReadInEveryInstall(t *testing.T) {
 	write(filepath.Join(defaultDataDir(), "apps"), "Wallet") // where they used to go
 	for _, dataDir := range []string{defaultDataDir(), t.TempDir()} {
 		files := appFiles{dirs: appDirs(t.TempDir(), dataDir)}
-		f, err := files.load("com.example.app", "", "")
+		f, err := files.load("com.example.app", "", "", true)
 		if err != nil {
 			t.Fatalf("data in %s: %v", dataDir, err)
 		}
 		if !slices.Equal(f.Controllers, []string{"Wallet", "Checkout"}) {
 			t.Errorf("data in %s: controllers %v", dataDir, f.Controllers)
 		}
-		if _, err := files.load("no.file", "", ""); err == nil || !strings.Contains(err.Error(), yourAppsDir()) {
+		if _, err := files.load("no.file", "", "", true); err == nil || !strings.Contains(err.Error(), yourAppsDir()) {
 			t.Errorf("data in %s: a missing file is asked for elsewhere: %v", dataDir, err)
+		}
+	}
+}
+
+func TestEveryAppFileNamesWhatTheRunGoesBy(t *testing.T) {
+	mine, repo := t.TempDir(), t.TempDir()
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(mine, "a.b.json"), `{"screens":["Wallet"],"controllers":["Wallet"]}`)
+	files := appFiles{dirs: []string{mine}}
+	for _, c := range []struct {
+		body         string
+		hook, refuse bool
+	}{
+		{`{"packages":["a.b"],"controllers":["Checkout"]}`, true, false},
+		{`{"packages":["a.b"],"controllers":["Checkout"]}`, false, true},
+		{`{"packages":["a.b"],"screens":["Checkout"]}`, false, false},
+		{`{"packages":["a.b"],"screens":["Checkout"]}`, true, true},
+	} {
+		write(filepath.Join(repo, projectFile), c.body)
+		if _, err := files.load("a.b", repo, "", c.hook); (err != nil) != c.refuse {
+			t.Errorf("%s, hook %v: %v", c.body, c.hook, err)
 		}
 	}
 }
@@ -247,7 +312,7 @@ func TestAProjectKeepsItsOwnAppFile(t *testing.T) {
 		{"named, with no file", "a.b", mine, repo, nil},
 		{"a file above the repo", "outside.repo", "", deep, nil},
 	} {
-		f, err := files.load(c.pkg, c.project, c.cwd)
+		f, err := files.load(c.pkg, c.project, c.cwd, true)
 		if c.want == nil {
 			if err == nil {
 				t.Errorf("%s: read %v", c.name, f.from)

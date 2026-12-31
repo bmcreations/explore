@@ -21,21 +21,31 @@ type timings struct {
 	Hold       time.Duration // a held step nobody releases ends the run
 	Silent     time.Duration // an app that says nothing for this long is lost
 	Connect    time.Duration // from the launch to the first observation, warm-up aside
-	Dismiss    time.Duration // how long an iOS prompt gets to go away
+	Dismiss    time.Duration // how long a system prompt gets to go away
 	Turnup     time.Duration // how long a replay waits for a control that isn't there
+
+	// Without the hook. The tree says nothing about an animation that hasn't
+	// moved anything yet, so a look after a press waits at least React.
+	Poll   time.Duration // between looks at the tree
+	Steady time.Duration // a screen that hasn't changed for this long has settled
+	React  time.Duration // from a press to the first look that counts
+	Settle time.Duration // a screen that still changes after this is taken as it is
+	Away   time.Duration // something else in front for less than this is a transition
+	Fresh  time.Duration // a look older than this is checked before a press
 }
 
 var defaultTimings = timings{Claim: 250 * time.Millisecond, Stale: time.Second, Release: 3 * time.Second, HumanQuiet: 2 * time.Second, Hold: 10 * time.Second,
-	Silent: 15 * time.Second, Connect: 60 * time.Second, Dismiss: 3 * time.Second, Turnup: 500 * time.Millisecond}
+	Silent: 15 * time.Second, Connect: 60 * time.Second, Dismiss: 3 * time.Second, Turnup: 500 * time.Millisecond,
+	Poll: 30 * time.Millisecond, Steady: 150 * time.Millisecond, React: 600 * time.Millisecond, Settle: 5 * time.Second, Away: time.Second, Fresh: 250 * time.Millisecond}
 
 const (
-	maxRelaunches = 10 // per simulator
+	maxRelaunches = 10 // per device
 	maxBarren     = 3  // relaunches in a row with no step between them
 )
 
 type runRequest struct {
 	Target   string   `json:"target"`
-	Targets  []string `json:"targets"` // several simulators sharing one map
+	Targets  []string `json:"targets"` // several devices sharing one map
 	Package  string   `json:"package"`
 	Project  string   `json:"project"`   // the app's repo, for its app file; default the caller's directory
 	With     []string `json:"with"`      // other extensions to load in the same launch
@@ -45,11 +55,12 @@ type runRequest struct {
 	WarmupMs *int     `json:"warmupMs"`  // from launch to the first look; default 3000
 	Switches bool     `json:"switches"`  // press switches; they can change saved settings
 	Hold     bool     `json:"holdOnNew"` // pause on each state seen for the first time
-	Fast     bool     `json:"fast"`      // no animations, keyboard or web pages; can hide bugs
+	Hook     bool     `json:"hook"`      // load the library into the app instead of reading its accessibility tree
+	Fast     bool     `json:"fast"`      // with hook: no animations, keyboard or web pages; can hide bugs
 	Headless bool     `json:"headless"`  // with fast, don't draw the app at all; its screen stays black
-	Wipe     bool     `json:"wipe"`      // empty the app's data before the first launch
+	Wipe     bool     `json:"wipe"`      // with hook: empty the app's data before the first launch
 
-	Replay presses `json:"replay"` // press exactly these, one list per simulator
+	Replay presses `json:"replay"` // press exactly these, one list per device
 }
 
 // step is one thing explore did, or a change it saw, and where that led.
@@ -111,7 +122,7 @@ type run struct {
 	ctx   context.Context // ends with the run
 	end   context.CancelFunc
 	done  <-chan struct{} // ctx's
-	begin chan struct{}   // closed when every simulator is ready
+	begin chan struct{}   // closed when every device is ready
 
 	mu       sync.Mutex
 	changed  chan struct{} // closed and replaced whenever steps or status change
@@ -134,6 +145,7 @@ func newRun(id string, req runRequest, who caller, app *appFile, loupe *loupeCli
 		brain: newBrain(), skips: map[skipped]bool{}}
 	for i, target := range req.Targets {
 		w := &walker{run: r, target: target, conns: make(chan *agentConn, 1), policy: newPolicy(req.Seed, i)}
+		w.policy.down = !req.Hook || !strings.HasPrefix(target, "sim:")
 		if req.Replay != nil {
 			w.list = req.Replay[i]
 		}
@@ -149,12 +161,18 @@ func (q *runRequest) normalize() error {
 		q.Target = ""
 	}
 	if len(q.Targets) == 0 || len(q.Targets) > 8 {
-		return errors.New("name 1 to 8 simulators in target or targets")
+		return errors.New("name 1 to 8 devices in target or targets")
 	}
 	seen := map[string]bool{}
 	for _, t := range q.Targets {
 		if !targetRe.MatchString(t) {
-			return fmt.Errorf("target %q is not a simulator on this Mac (sim:<udid>)", t)
+			return fmt.Errorf("target %q is not a simulator (sim:<udid>) or an Android emulator (avd:<name>) on this Mac", t)
+		}
+		if (q.Fast || q.Headless || q.Wipe) && !strings.HasPrefix(t, "sim:") {
+			return fmt.Errorf("target %q: fast, headless and wipe are for simulators", t)
+		}
+		if strings.HasPrefix(t, "sim:") != strings.HasPrefix(q.Targets[0], "sim:") {
+			return errors.New("a run takes simulators or emulators, not both: they would share one map of the app")
 		}
 		if seen[t] {
 			return fmt.Errorf("target %q is named twice", t)
@@ -182,14 +200,17 @@ func (q *runRequest) normalize() error {
 	if q.Steps < 0 || q.Steps > 20000 || q.Seconds < 0 || q.Seconds > 3600 || *q.WarmupMs < 0 || *q.WarmupMs > 60000 {
 		return errors.New("steps is at most 20000, seconds 3600 and warmupMs 60000")
 	}
+	if !q.Hook && (q.Fast || q.Headless || q.Wipe) {
+		return errors.New("fast, headless and wipe are done inside the app: they need hook")
+	}
 	if q.Headless && !q.Fast {
 		return errors.New("headless needs fast")
 	}
 	return nil
 }
 
-// takeClaim takes or renews the caller's claim on the walker's simulator and
-// says why the run can't have it, or "". A press inside the app never passes
+// takeClaim takes or renews the caller's claim on the walker's device and
+// says why the run can't have it, or "". A press by the library never passes
 // loupe's claim check, so this and keepClaim are the only things that stop one
 // on a simulator someone else took.
 func (w *walker) takeClaim(ctx context.Context) string {
@@ -219,7 +240,7 @@ func (w *walker) takeClaim(ctx context.Context) string {
 }
 
 // keepClaim renews the claim the run started with, and only that one: once the
-// caller lets go, renewing would take the simulator again.
+// caller lets go, renewing would take the device again.
 func (w *walker) keepClaim() string {
 	r := w.run
 	ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
@@ -324,8 +345,13 @@ func (r *run) status() runStatus {
 		st.Status = "stopped"
 	}
 	for s := range r.skips {
+		// Most rows that were cut off had their turn once they were whole.
+		if s.Why == cutOff && (r.brain.tried[controlKey(s.Controller, s.Control)] || strings.Contains(s.Control, "|#")) {
+			continue
+		}
 		st.Skipped = append(st.Skipped, s)
 	}
+	st.Skipped = append(st.Skipped, r.brain.lost()...)
 	slices.SortFunc(st.Skipped, func(a, b skipped) int {
 		return strings.Compare(a.Controller+"\x00"+a.Control, b.Controller+"\x00"+b.Control)
 	})

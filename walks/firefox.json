@@ -1,4 +1,4 @@
-{"package": "org.mozilla.ios.Fennec", "warmupMs": 12000, "switches": true, "fast": true, "headless": false, "wipe": true, "replay": [
+{"package": "org.mozilla.ios.Fennec", "warmupMs": 12000, "hook": true, "switches": true, "fast": true, "headless": false, "wipe": true, "replay": [
 [
 {"action": "press", "on": "_TtGC16ComponentLibrary29PortraitOnlyHostingControllerGV13OnboardingKit14TermsOfUseViewV6Client26OnboardingKitCardInfoModel__", "name": "AX|Continue#1", "label": "Continue", "at": [195, 696.15]},
 {"action": "press", "on": "_TtGC16ComponentLibrary29PortraitOnlyHostingControllerGV13OnboardingKit14OnboardingViewV6Client26OnboardingKitCardInfoModel__", "name": "AX|Skip#1", "label": "Skip", "at": [340.5, 84.15]},

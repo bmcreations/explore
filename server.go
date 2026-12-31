@@ -21,7 +21,7 @@ import (
 	"bufio"
 )
 
-var targetRe = regexp.MustCompile(`^sim:[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
+var targetRe = regexp.MustCompile(`^(sim:[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|avd:[A-Za-z0-9._-]+)$`)
 
 const keepRuns = 20
 
@@ -29,7 +29,7 @@ type serverConfig struct {
 	Name, Addr, Token, Secret, DataDir string
 	Loupe                              *loupeClient
 	Apps                               appFiles
-	Build                              func() (string, error) // returns the library's path
+	Build, BuildAndroid                func() (string, error) // return the path of the library
 	Timings                            *timings
 }
 
@@ -117,10 +117,10 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 	who := callerOf(r)
 	if who.Agent == "" || who.Session == "" {
-		fail(w, http.StatusBadRequest, "send X-Loupe-Agent and X-Loupe-Session: the run holds each simulator under your claim")
+		fail(w, http.StatusBadRequest, "send X-Loupe-Agent and X-Loupe-Session: the run holds each device under your claim")
 		return
 	}
-	app, err := s.cfg.Apps.load(req.Package, req.Project, r.Header.Get("X-Loupe-Cwd"))
+	app, err := s.cfg.Apps.load(req.Package, req.Project, r.Header.Get("X-Loupe-Cwd"), req.Hook && strings.HasPrefix(req.Targets[0], "sim:"))
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -133,7 +133,7 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 	x := newRun(id, req, who, app, s.cfg.Loupe, s.cfg.Name, *s.cfg.Timings, log)
 
-	// Take the simulators before checking claims, so two requests can't both pass.
+	// Take the devices before checking claims, so two requests can't both pass.
 	s.mu.Lock()
 	for _, other := range s.runs {
 		for _, t := range other.req.Targets {
@@ -249,19 +249,33 @@ func (s *server) continueRun(w http.ResponseWriter, r *http.Request, x *run) {
 // this extension. Only a launch a run is waiting for gets the library; any
 // other gets 204, so ordinary launches never carry code that presses buttons.
 func (s *server) launchSpec(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Target, Platform, Package string }
+	var req struct{ Target, Platform, Package, ABI string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	x, wk, token, wipe := s.expected(req.Target, req.Package)
-	if wk == nil || req.Platform != "ios-simulator" {
+	build := s.cfg.Build
+	switch {
+	case wk == nil, req.Platform != "ios-simulator" && req.Platform != "android":
 		w.WriteHeader(http.StatusNoContent)
 		return
+	case req.Platform == "android":
+		if build = s.cfg.BuildAndroid; req.ABI != "arm64-v8a" && req.ABI != "x86_64" {
+			fail(w, http.StatusUnprocessableEntity, "there is no library for "+strconv.Quote(req.ABI))
+			return
+		}
 	}
-	lib, err := s.cfg.Build()
+	lib, err := build()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if req.Platform == "android" {
+		writeJSON(w, http.StatusOK, map[string]any{"reverse": s.cfg.Name, "agent": map[string]any{
+			"so": filepath.Join(lib, req.ABI+".so"), "dex": filepath.Join(lib, "explore.dex"),
+			"options": map[string]string{"runtime": "@dex", "server": s.cfg.Name, "token": token, "warmup": strconv.Itoa(*x.req.WarmupMs)},
+		}})
 		return
 	}
 	env := map[string]string{
@@ -273,9 +287,14 @@ func (s *server) launchSpec(w http.ResponseWriter, r *http.Request) {
 	if x.req.Fast {
 		env["EXPLORE_FAST"] = "1"
 		env["OS_ACTIVITY_MODE"] = "disable"
+		if len(x.app.IdleQueues) > 0 {
+			env["EXPLORE_IDLE_QUEUES"] = strings.Join(x.app.IdleQueues, ",")
+		}
 	}
 	if x.req.Headless {
 		env["EXPLORE_HEADLESS"] = "1"
+	} else if x.req.Fast {
+		env["EXPLORE_PICTURES"] = filepath.Join(s.cfg.DataDir, "pictures")
 	}
 	if wipe {
 		env["EXPLORE_WIPE"] = x.req.Package
@@ -349,7 +368,25 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 			_, err := nc.Write(b)
 			return err
 		}}
+	read := func(line []byte) (*observation, error) {
+		o := &observation{}
+		return o, json.Unmarshal(line, o)
+	}
+	if wk.android() {
+		app, send := &androidApp{place: place{android: true}}, c.write
+		read = app.read
+		c.write = func(b []byte) error {
+			b, err := app.reply(b)
+			if err != nil {
+				return err
+			}
+			return send(b)
+		}
+	}
 	defer func() { nc.Close(); close(c.gone); close(c.in) }()
+	// The walker may be over before it takes the connection, and the app waits
+	// for an answer until this closes.
+	defer context.AfterFunc(wk.run.ctx, func() { nc.Close() })()
 	select {
 	case wk.conns <- c:
 	case <-wk.run.done:
@@ -361,8 +398,8 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hurry()
-		o := &observation{}
-		if err := json.Unmarshal(line, o); err != nil {
+		o, err := read(line)
+		if err != nil {
 			wk.run.stop(fmt.Sprintf("%s sent something unreadable: %v", wk.target, err))
 			return
 		}

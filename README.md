@@ -1,12 +1,12 @@
 # explore
 
-Point explore at an iOS app in the simulator and it presses its way through the
-screens by itself. You get back every screen it reached, what it pressed to get
-there, and any press that crashed the app. There are no test scripts to write
-and nothing to add to the app.
+Point explore at an app in an iOS simulator or an Android emulator and it presses
+its way through the screens by itself. You get back every screen it reached, what it
+pressed to get there, and any press that crashed the app. There are no test scripts to
+write and nothing to add to the app.
 
 It is an extension for [loupe](https://github.com/bmcreations/loupe), which runs
-the simulators. You can start a run from a terminal, from a coding agent over
+the devices. You can start a run from a terminal, from a coding agent over
 MCP, or over HTTP.
 
 ## What to use it for
@@ -20,13 +20,13 @@ MCP, or over HTTP.
 
 ## Before you start
 
-- An Apple silicon Mac with Xcode, an iOS simulator runtime and Go.
+- An Apple silicon Mac with Go, and Xcode with an iOS simulator runtime for iOS, or
+  the Android SDK and an emulator for Android.
 - [Loupe](https://github.com/bmcreations/loupe#quick-start), running.
-- Your app built for the simulator, for iOS 17 or later. Explore is written for
-  UIKit and SwiftUI. It is not tested with React Native, Flutter or game engines.
+- Your app built for the simulator or the emulator.
 - **A build and an account you can afford to lose.** Explore presses real buttons.
 
-It doesn't work on physical iPhones or on Android.
+It doesn't drive iPhones or Android phones.
 
 ## Quick start
 
@@ -42,41 +42,41 @@ Put it in the app's repo, at `.loupe/explore.json`:
 ```json
 {
   "packages": ["com.example.app"],
-  "controllers": ["Checkout", "DeleteAccount"],
+  "screens": ["Checkout", "Delete account"],
   "controls": ["placeOrderButton"]
 }
 ```
 
-`packages` are the bundle IDs it is for, such as your debug and release builds.
-`controllers` are screens where nothing is pressed, and `controls` are single
-buttons or rows. Part of a name is enough. Explore already avoids text such as
-"pay", "send" and "delete", in English only, so your file is the real guard.
-[Protect your app](docs/app-file.md) shows how to find the names, and where to put
-the file if it can't go in the repo.
+`packages` are the bundle IDs or Android packages it is for, such as your debug and
+release builds. `screens` are screens where nothing is pressed, by title, and
+`controls` are single buttons or rows. Part of a name is enough, and case counts.
+Explore already avoids text such as "pay", "send" and "delete", in English only, so
+your file is the real guard. [Protect your app](docs/app-file.md) shows how to find
+the names, and where to put the file if it can't go in the repo.
 
-**3. Start a run** from the app's repo, so explore finds the file. Get the
-simulator's UDID from `loupe targets`.
+**3. Start a run** from the app's repo, so explore finds the file.
+`loupe targets` lists your devices.
 
 ```sh
 export LOUPE_SESSION=my-first-walk       # the same for every command
-SIM=sim:<udid>
+DEVICE=sim:<udid>                        # or avd:<name>
 
-loupe boot $SIM
-loupe install $SIM path/to/MyApp.app
+loupe boot $DEVICE
+loupe install $DEVICE path/to/MyApp.app      # or an .apk
 loupe ext call explore v1/runs -method POST \
-  -body '{"target":"'$SIM'","package":"com.example.app","steps":200}'
+  -body '{"target":"'$DEVICE'","package":"com.example.app","steps":200}'
 ```
 
 From anywhere else, add `"project": "/path/to/repo"` to the body.
 
 The answer has the run's `id`, and `appFiles` names the files it read. Watch it
-press in loupe's viewer; touching the simulator yourself stops the run.
+press in loupe's viewer; touching the device yourself stops the run.
 
-**4. Read the result**, then let the simulator go.
+**4. Read the result**, then let the device go.
 
 ```sh
 loupe ext call explore v1/runs/<id>
-loupe release $SIM
+loupe release $DEVICE
 ```
 
 ```json
@@ -86,7 +86,7 @@ loupe release $SIM
 
 `states` counts different screens, told apart by their controls. `skipped` lists
 what it left alone and why, and `boundaries` lists the presses that crashed the
-app, raised an iOS prompt or met a screen you blocked.
+app, raised a system prompt or met a screen you blocked.
 
 ## Use it with a coding agent
 
@@ -108,15 +108,16 @@ For another agent, put the file wherever it reads instructions. Then ask:
 
 ## Choose a mode
 
-| Mode | Use it to | What you give up |
+| Mode | Use it to | What it needs or costs |
 |---|---|---|
-| default | look for bugs | speed |
-| `"fast": true` | cover many screens quickly | animations, the keyboard and web pages, and bugs in them |
-| `"fast": true, "headless": true` | map or replay with few cores | the picture too: the screen is black |
+| default | look for bugs in the app as people get it | the slowest: most of a second a press |
+| `"hook": true` | press two to four times as often | loads a library into the app; a debuggable build on Android |
+| `"hook": true, "fast": true` | cover many screens quickly | iOS only. No animations, keyboard or web pages, so it hides bugs in them |
+| `"hook": true, "fast": true, "headless": true` | map or replay with few cores | the same, and the screen is black |
 
-Name several simulators in `targets`, up to eight, and they share one map, so each
-control is tried first on only one of them. Four of them made about 380 steps
-through Firefox in 5.6 s, in fast mode on an 18-core M5 Pro
+Name several devices of one platform in `targets`, up to eight, and they share one
+map, so each control is tried first on only one of them. Four simulators made about
+380 steps through Firefox in 5.3 s, in fast mode on an 18-core M5 Pro
 ([benchmarks](docs/benchmarks.md)).
 [What each mode changes in the app](docs/modes.md) has the full list.
 
@@ -138,7 +139,8 @@ go test ./...
 ```
 
 The tests run against a fake loupe and a fake app. `TestLive` drives
-[`testapp/`](testapp), which has a blocked page, risky buttons, prompts and a
-crash, on a real simulator; its comment says how to run it.
+[`testapp/`](testapp), an iOS and an Android app with a blocked page, risky buttons,
+prompts and a crash, on a real simulator or emulator; its comment says how to run
+it. A clone builds a platform's library the first time a run there asks for the hook.
 
 Apache-2.0. See [LICENSE](LICENSE).

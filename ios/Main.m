@@ -15,7 +15,7 @@ static const double kGiveUpMs = 1500;   // report a screen that never holds stil
 static const double kFirstMs = 20000;   // longer for the first screen to appear
 static const double kInactiveMs = 300;  // another process covers the app
 
-static BOOL gFast, gWaiting, gDone, gFirst = YES, gUnlaid;
+static BOOL gFast, gDrawn, gWaiting, gDone, gFirst = YES, gUnlaid;
 static NSString *gResult = @"ok";
 static NSArray *gProblems;
 static Snap *gShown;                    // the last one reported
@@ -103,7 +103,14 @@ static void look(void) {
         lookAgain(3);
         return;
     }
+    if (gDrawn) framesSettled();
     report(s, YES, timeout);
+}
+
+// Nobody is deciding any more: press nothing, and hold nothing back.
+static void finish(void) {
+    gDone = YES;
+    framesDone();
 }
 
 static void act(NSDictionary *m) {
@@ -129,7 +136,7 @@ static void act(NSDictionary *m) {
         if ([m[@"on"] length] && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && uncover(m[@"on"], gShown.top)) gResult = @"uncovered";
         startWaiting();
     } else {
-        gDone = YES;
+        finish();
     }
 }
 
@@ -141,7 +148,7 @@ static void begin(NSString *server, NSString *token) {
     gProblems = missing;
     wireOpen(server, token, ^(NSDictionary *m) {
         if (m) act(m);
-        else gDone = YES; // nobody is deciding any more: press nothing
+        else finish();
     });
     gTimer = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, ^(CFRunLoopTimerRef t) {});
     CFRunLoopAddTimer(CFRunLoopGetMain(), gTimer, kCFRunLoopCommonModes);
@@ -152,6 +159,7 @@ static void begin(NSString *server, NSString *token) {
     else startWaiting();
     gFastReads = gFast;
     if (gFast) hooksStarted();
+    if (gDrawn) framesReady(), smallerPictures(NSProcessInfo.processInfo.environment[@"EXPLORE_PICTURES"]);
 }
 
 __attribute__((constructor)) static void loaded(void) {
@@ -160,7 +168,10 @@ __attribute__((constructor)) static void loaded(void) {
     if (!server.length || !token.length) return;
     gFast = [env[@"EXPLORE_FAST"] isEqualToString:@"1"];
     if ([env[@"EXPLORE_WIPE"] isEqualToString:NSBundle.mainBundle.bundleIdentifier]) wipeData(env[@"EXPLORE_WIPE_GROUPS"]);
-    hookBeforeLaunch(gFast, [env[@"EXPLORE_HEADLESS"] isEqualToString:@"1"]);
+    BOOL headless = [env[@"EXPLORE_HEADLESS"] isEqualToString:@"1"];
+    gDrawn = gFast && !headless;
+    if (gFast) idleQueues(env[@"EXPLORE_IDLE_QUEUES"]);
+    hookBeforeLaunch(gFast, headless);
     // SwiftUI only builds the elements this library presses when something asks for them.
     void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
     void (*automation)(int) = dlsym(ax ?: RTLD_DEFAULT, "_AXSSetAutomationEnabled");

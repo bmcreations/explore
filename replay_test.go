@@ -34,7 +34,7 @@ func actions(steps []step) map[string][]string {
 }
 
 func replayBody(targets []string, lists ...[]press) string {
-	b, _ := json.Marshal(map[string]any{"targets": targets, "package": "a.b", "warmupMs": 0, "replay": lists})
+	b, _ := json.Marshal(map[string]any{"targets": targets, "package": "a.b", "warmupMs": 0, "hook": true, "replay": lists})
 	return string(b)
 }
 
@@ -44,7 +44,7 @@ func TestAReplayPressesTheSameControls(t *testing.T) {
 	app["End"] = screen{} // only a reset leaves it, and three ways in means one simulator takes two
 	app["Home"]["end1"], app["Home"]["end2"], app["Home"]["end3"] = "End", "End", "End"
 	first := newWorld(t, `{"controllers":[]}`, app)
-	id := first.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0,"steps":40,"seconds":20,"wipe":true}`)
+	id := first.start(`{"targets":["` + simA + `","` + simB + `"],"package":"a.b","warmupMs":0,"hook":true,"steps":40,"seconds":20,"wipe":true}`)
 	_, walked := first.finish(id)
 	var list map[string]any
 	if code := first.call("GET", "/v1/runs/"+id+"/replay", "", &list); code != http.StatusOK {
