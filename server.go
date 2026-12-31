@@ -258,9 +258,14 @@ func (s *server) launchSpec(w http.ResponseWriter, r *http.Request) {
 	if x.req.Fast {
 		env["EXPLORE_FAST"] = "1"
 		env["OS_ACTIVITY_MODE"] = "disable"
+		if len(x.app.IdleQueues) > 0 {
+			env["EXPLORE_IDLE_QUEUES"] = strings.Join(x.app.IdleQueues, ",")
+		}
 	}
 	if x.req.Headless {
 		env["EXPLORE_HEADLESS"] = "1"
+	} else if x.req.Fast {
+		env["EXPLORE_PICTURES"] = filepath.Join(s.cfg.DataDir, "pictures")
 	}
 	if wipe {
 		env["EXPLORE_WIPE"] = x.req.Package
@@ -335,6 +340,9 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 			return err
 		}}
 	defer func() { nc.Close(); close(c.gone); close(c.in) }()
+	// The walker may be over before it takes the connection, and the app waits
+	// for an answer until this closes.
+	defer context.AfterFunc(wk.run.ctx, func() { nc.Close() })()
 	select {
 	case wk.conns <- c:
 	case <-wk.run.done:

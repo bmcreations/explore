@@ -570,6 +570,24 @@ func TestCrashIsRecordedAndNotRepeated(t *testing.T) {
 	}
 }
 
+func TestLaunchSaysWhatFastModeSkips(t *testing.T) {
+	for body, want := range map[string]struct {
+		queues   string
+		pictures bool
+	}{
+		"":                             {"", false},
+		`,"fast":true`:                 {"log", true},
+		`,"fast":true,"headless":true`: {"log", false},
+	} {
+		w := newWorld(t, `{"controllers":[],"idleQueues":["log"]}`, map[string]screen{"Home": {"about": "About"}, "About": {"ok": "Home"}})
+		w.finish(w.start(runBody(body)))
+		env := w.specs[0]
+		if env["EXPLORE_IDLE_QUEUES"] != want.queues || filepath.IsAbs(env["EXPLORE_PICTURES"]) != want.pictures {
+			t.Errorf("%s: %v", body, env)
+		}
+	}
+}
+
 func TestRunStopsWhenTheSimulatorIsTaken(t *testing.T) {
 	loop := map[string]screen{"Home": {"a": "B"}, "B": {"b": "Home"}}
 	for i := range 200 {
@@ -807,6 +825,29 @@ func TestOnlyARunsOwnLaunchGetsTheLibrary(t *testing.T) {
 	}
 	if code := w.call("POST", "/v1/runs", runBody(""), nil); code != http.StatusConflict {
 		t.Errorf("a second run on the simulator answered %d", code)
+	}
+}
+
+// An app waits for an answer for as long as its connection is open.
+func TestAStoppedRunHangsUpOnAnAppItNeverMet(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"a": "Home"}})
+	id := w.start(runBody(`,"holdOnNew":true`))
+	var page struct{ Steps []step }
+	for len(page.Steps) == 0 {
+		w.call("GET", "/v1/runs/"+id+"/steps?after=0", "", &page)
+	}
+	w.mu.Lock()
+	token := w.specs[0]["EXPLORE_TOKEN"]
+	w.mu.Unlock()
+	c, r, status := w.dial(token)
+	if c == nil || !strings.Contains(status, "101") {
+		t.Fatalf("the second connection was answered %q", status)
+	}
+	defer c.Close()
+	w.call("DELETE", "/v1/runs/"+id, "", nil)
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := r.ReadByte(); err != io.EOF {
+		t.Errorf("the connection outlived the run: %v", err)
 	}
 }
 

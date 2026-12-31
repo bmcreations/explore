@@ -28,6 +28,9 @@ type appFile struct {
 	Controls []string `json:"controls"`
 	// AppGroups are containers that "wipe" empties along with the app's own.
 	AppGroups []string `json:"appGroups"`
+	// IdleQueues are dispatch queues that never run in fast mode, by how their
+	// label starts. They are for work no screen depends on, like a log file.
+	IdleQueues []string `json:"idleQueues"`
 }
 
 type appFiles struct{ dirs []string }
@@ -62,12 +65,18 @@ func (a appFiles) load(pkg string) (*appFile, error) {
 				return nil, fmt.Errorf("%s: an empty entry would match everything", path)
 			}
 		}
+		for _, q := range f.IdleQueues {
+			if strings.TrimSpace(q) == "" || strings.ContainsAny(q, ",\x00") {
+				return nil, fmt.Errorf("%s: %q can't be an idle queue: write the start of its label, without a comma", path, q)
+			}
+		}
 		if out == nil {
 			out = &appFile{}
 		}
 		out.Controllers = append(out.Controllers, f.Controllers...)
 		out.Controls = append(out.Controls, f.Controls...)
 		out.AppGroups = append(out.AppGroups, f.AppGroups...)
+		out.IdleQueues = append(out.IdleQueues, f.IdleQueues...)
 	}
 	if out == nil {
 		return nil, fmt.Errorf("no app file for %s: write %s naming the view controllers explore must leave alone",

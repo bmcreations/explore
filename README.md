@@ -59,6 +59,10 @@ press. Write `~/Library/Caches/loupe/explore/apps/<bundle id>.json`:
   accessibility identifier containing it, on the control or on anything inside
   it.
 - `appGroups`: containers that `wipe` empties along with the app's own.
+- `idleQueues`: dispatch queues that never run in fast mode, each entry the start
+  of a queue's label. Name a queue only if nothing waits for its work, such as one
+  that writes a log file: the app hangs if it waits on one. Firefox's file names
+  its log writer.
 
 Files shipped in [`apps/`](apps) are merged with yours, so your file can add to
 one and can't loosen it.
@@ -115,8 +119,18 @@ is in front, so a button in your app that reads like a prompt's is left alone.
 - After the warm-up, calls to UIKit's push, pop, present and dismiss methods run
   as if the app had asked for no animation, so a custom transition is skipped too.
   A subclass that runs its own without calling UIKit's method keeps it. The new
-  screen is drawn without the frames on the way to it. With too few cores free, a
-  screen can be replaced before iOS puts it on the display.
+  screen is drawn without the frames on the way to it.
+- After the warm-up, iOS draws one frame for each step, once the screen has
+  settled. The next step's frame waits up to 0.2 s for that one to be drawn.
+- An animation that repeats forever, such as a spinner, stands still if it starts
+  after the warm-up.
+- A picture that `UIImage(named:)` takes from the app's asset catalog, and whose
+  longer side is more than 1.5 times the width of the screen in pixels, is
+  replaced by a smaller copy in sRGB. The first run makes the copies. They
+  stay on the Mac in `pictures/`, next to `runs/`, and take about 190 MB for
+  Firefox.
+- The queues in the app file's `idleQueues` never run. What the app puts on them
+  stays in its memory until it quits.
 - The keyboard never appears, and its layout is not computed.
 - Web pages stay blank. WebKit's content, rendering and networking processes
   never start. The web views' cookie store and site data read as empty, and
@@ -145,23 +159,23 @@ On an 18-core M5 Pro, median of eight runs of about 380 steps through Firefox:
 
 | Simulators | Drawn | Cores left free | Time | Range | CPU time | Cores used, on average |
 |---|---|---|---|---|---|---|
-| 4 | yes | all | 5.6 s | 5.2 to 5.9 s | 34 s | 6.1 |
-| 4 | `headless` | all | 4.4 s | 3.9 to 4.8 s | 20 s | 4.4 |
-| 3 | `headless` | all | 5.6 s | 5.1 to 5.8 s | 18 s | 3.1 |
-| 2 | `headless` | all | 7.6 s | 7.1 to 8.4 s | 15 s | 2.0 |
-| 4 | `headless` | 4 | 6.4 s | 5.2 to 7.5 s | 22 s | 3.5 |
-| 3 | `headless` | 4 | 7.4 s | 6.7 to 7.6 s | 21 s | 2.9 |
-| 4 | yes | 4 | 8.2 s | 7.4 to 9.7 s | 27 s | 3.3 |
+| 4 | yes | all | 5.3 s | 4.7 to 5.7 s | 24 s | 4.5 |
+| 4 | `headless` | all | 4.4 s | 4.1 to 5.2 s | 18 s | 4.0 |
+| 3 | `headless` | all | 5.5 s | 5.0 to 6.0 s | 16 s | 2.8 |
+| 2 | `headless` | all | 7.7 s | 7.2 to 8.6 s | 14 s | 1.9 |
+| 4 | yes | 4 | 7.6 s | 7.2 to 8.7 s | 25 s | 3.3 |
+| 4 | `headless` | 4 | 6.1 s | 5.8 to 6.8 s | 21 s | 3.4 |
+| 3 | `headless` | 4 | 7.2 s | 6.3 to 7.6 s | 20 s | 2.8 |
 
 CPU time covers everything running in the simulators, loupe and explore. For the
 last three rows, 14 high-priority threads kept 14 of the 18 cores busy. The other
 four were for the whole Mac, and its other work took about one of them.
 
-"Drawn" means the app's windows were showing, not that every screen reached the
-display. In ten recorded replays of the list below with all cores free, 95 to 98%
-of the steps did. In three with four cores free, 29 to 31% did: the app went
-through every step, but iOS skipped most of the drawing. Don't compare a drawn
-time with four cores to one from a tool that shows every screen.
+In the drawn runs, every step's screen reached the simulator's display. To check,
+a patched copy of explore drew the step's number on each screen as a barcode, and
+a separate program read it back from the display's memory. It found every number
+in all 16 runs here, and in the 16 drawn replays below. The drawn times include
+drawing the barcode. The `headless` runs had none.
 
 Loupe booted the simulators in its slim mode. Two iOS services were also stopped
 in each: `com.apple.managedappdistributiond`, which relaunched every ten seconds
@@ -188,19 +202,18 @@ Median of eight replays on the same Mac:
 
 | Drawn | Cores left free | Time | Range | CPU time | Different screens | Missed presses |
 |---|---|---|---|---|---|---|
-| yes | all | 5.8 s | 5.6 to 6.7 s | 34 s | 250 | 1 to 8 |
-| `headless` | all | 4.8 s | 4.7 to 5.0 s | 21 s | 254 | 0 to 1 |
-| yes | 4 | 8.6 s | 8.3 to 9.3 s | 29 s | 248 | 0 to 37 |
-| `headless` | 4 | 7.1 s | 6.8 to 7.6 s | 24 s | 250 | 0 to 7 |
+| yes | all | 5.7 s | 5.5 to 6.3 s | 27 s | 250 | 7 to 8 |
+| `headless` | all | 4.6 s | 4.4 to 5.3 s | 18 s | 254 | 0 to 7 |
+| yes | 4 | 8.7 s | 8.0 to 9.3 s | 28 s | 249 | 1 to 8 |
+| `headless` | 4 | 6.5 s | 6.2 to 7.5 s | 22 s | 251 | 0 to 7 |
 
 The clock starts when every simulator has reported its first screen, so launch
 and warm-up are left out, and it stops at the last step.
 [Counting screens](docs/api.md#counting-screens) says what makes one different.
 
 A replay can lose its place. Most misses above came from one settings button
-that wasn't there, which took the next six presses with it. One of the drawn runs
-with four cores lost 37 presses and took 8.5 s; the other seven lost 8 or fewer
-and took 8.3 to 9.3 s. Check `missed` before you use a time.
+that wasn't there, which took the next six presses with it. Check `missed` before
+you use a time.
 
 The list was recorded as a longer walk of 440 presses. It ends where, on average,
 its replays with four cores had made 376, so the four simulators finish at about

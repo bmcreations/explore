@@ -1,5 +1,6 @@
 {
   "controllers": [],
   "controls": ["ImportBrowserData"],
-  "appGroups": ["group.org.mozilla.ios.Fennec"]
+  "appGroups": ["group.org.mozilla.ios.Fennec"],
+  "idleQueues": ["swiftybeaver-queue"]
 }

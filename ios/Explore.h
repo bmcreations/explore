@@ -47,10 +47,19 @@ void goToRoot(void);
 
 // Hooks.m
 void hookBeforeLaunch(BOOL fast, BOOL headless); // before any of the app's code
+void idleQueues(NSString *labels);      // fast mode's, before the app's code: these never run
 void hookAfterWarmup(BOOL fast, NSMutableArray<NSString *> *missing);
 void hooksStarted(void);               // fast mode's clock starts running ahead
 BOOL animationsPending(void);
 void wipeData(NSString *groups);
+
+// Frames.m, for fast mode when the app is drawn
+void framesReady(void);
+void framesSettled(void);               // draw this screen, and nothing after it until the next call
+void framesDone(void);                  // the app draws for itself again
+
+// Pictures.m
+void smallerPictures(NSString *folder); // fast mode's, when the app is drawn
 
 // Conformances.m
 void indexConformances(void);           // fast mode's, once and before the app's code

@@ -34,7 +34,9 @@ func TestAppFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for pkg, body := range map[string]string{"none": "", "nokey": `{}`, "empty": `{"controllers":[""]}`, "typo": `{"controllers":[],"control":["x"]}`} {
+	for pkg, body := range map[string]string{"none": "", "nokey": `{}`, "empty": `{"controllers":[""]}`, "typo": `{"controllers":[],"control":["x"]}`,
+		"allqueues": `{"controllers":[],"idleQueues":[""]}`, "twoqueues": `{"controllers":[],"idleQueues":["a,b"]}`,
+		"nulqueue": `{"controllers":[],"idleQueues":["a\u0000"]}`} {
 		if body != "" {
 			write(shipped, pkg, body)
 		}
@@ -45,8 +47,8 @@ func TestAppFiles(t *testing.T) {
 	if _, err := files.load("../shipped/none"); err == nil || !strings.Contains(err.Error(), "bundle ID") {
 		t.Errorf("a path passed for a package: %v", err)
 	}
-	write(shipped, "a.b", `{"controllers":["Checkout"],"controls":["Import"]}`)
-	write(mine, "a.b", `{"controllers":["Wallet"],"appGroups":["group.a"]}`)
+	write(shipped, "a.b", `{"controllers":["Checkout"],"controls":["Import"],"idleQueues":["log"]}`)
+	write(mine, "a.b", `{"controllers":["Wallet"],"appGroups":["group.a"],"idleQueues":["trace"]}`)
 	f, err := files.load("a.b")
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +60,9 @@ func TestAppFiles(t *testing.T) {
 	}
 	if f.blockedController(&observation{Controller: "Home"}) != "" {
 		t.Error("Home is blocked")
+	}
+	if got := strings.Join(f.IdleQueues, ","); got != "log,trace" {
+		t.Errorf("idle queues %q", got)
 	}
 }
 
