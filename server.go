@@ -48,6 +48,7 @@ func newServer(cfg serverConfig) *server {
 
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/protections/preview", s.auth(s.previewProtections))
 	mux.HandleFunc("POST /v1/runs", s.auth(s.createRun))
 	mux.HandleFunc("GET /v1/runs", s.auth(s.listRuns))
 	mux.HandleFunc("GET /v1/runs/{id}", s.auth(s.withRun(s.getRun)))
@@ -103,6 +104,39 @@ func (s *server) withRun(h func(http.ResponseWriter, *http.Request, *run)) http.
 	}
 }
 
+func (s *server) previewProtections(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Package string          `json:"package"`
+		Project string          `json:"project"`
+		Draft   json.RawMessage `json:"draft"`
+		Target  string          `json:"target"`
+		Targets []string        `json:"targets"`
+		Hook    bool            `json:"hook"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<25))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if (req.Project != "") == (req.Draft != nil) {
+		fail(w, http.StatusBadRequest, "send either project or draft")
+		return
+	}
+	mode := runRequest{Target: req.Target, Targets: req.Targets, Hook: req.Hook}
+	if err := mode.normalize(); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rules := map[string][]protection{}
+	app, err := s.cfg.Apps.resolve(req.Package, req.Project, r.Header.Get("X-Loupe-Cwd"), mode.byController(), req.Draft, rules)
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"protections": rules, "digest": app.digest(req.Package)})
+}
+
 func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 	var req runRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<25)) // room for a replay of 20000 presses with long labels
@@ -120,10 +154,17 @@ func (s *server) createRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "send X-Loupe-Agent and X-Loupe-Session: the run holds each device under your claim")
 		return
 	}
-	app, err := s.cfg.Apps.load(req.Package, req.Project, r.Header.Get("X-Loupe-Cwd"), req.Hook && strings.HasPrefix(req.Targets[0], "sim:"))
+	app, err := s.cfg.Apps.load(req.Package, req.Project, r.Header.Get("X-Loupe-Cwd"), req.byController())
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err.Error())
 		return
+	}
+	if req.Digest != nil {
+		var digest string
+		if err := json.Unmarshal(req.Digest, &digest); err != nil || digest != app.digest(req.Package) {
+			fail(w, http.StatusConflict, "protections differ from the preview")
+			return
+		}
 	}
 	id := time.Now().Format("20060102-150405-") + randomHex(3)
 	log, err := createLog(filepath.Join(s.cfg.DataDir, "runs", id+".jsonl"))

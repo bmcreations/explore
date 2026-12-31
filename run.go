@@ -60,7 +60,8 @@ type runRequest struct {
 	Headless bool     `json:"headless"`  // with fast, don't draw the app at all; its screen stays black
 	Wipe     bool     `json:"wipe"`      // with hook: empty the app's data before the first launch
 
-	Replay presses `json:"replay"` // press exactly these, one list per device
+	Digest json.RawMessage `json:"digest,omitempty"`
+	Replay presses         `json:"replay"` // press exactly these, one list per device
 }
 
 // step is one thing explore did, or a change it saw, and where that led.
@@ -152,6 +153,10 @@ func newRun(id string, req runRequest, who caller, app *appFile, loupe *loupeCli
 		r.walkers = append(r.walkers, w)
 	}
 	return r
+}
+
+func (q *runRequest) byController() bool {
+	return q.Hook && strings.HasPrefix(q.Targets[0], "sim:")
 }
 
 // normalize fills defaults and refuses what a run can't do.
