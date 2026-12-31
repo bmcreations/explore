@@ -841,3 +841,27 @@ func TestRequestsAreChecked(t *testing.T) {
 		t.Errorf("no credentials answered %d", resp.StatusCode)
 	}
 }
+
+func TestStepsComeInPages(t *testing.T) {
+	w := newWorld(t, `{"controllers":[]}`, map[string]screen{"Home": {"list": "List"}, "List": {"row": "Home"}})
+	id := w.start(runBody(""))
+	_, all := w.finish(id)
+	var got []step
+	for more := true; more; {
+		var page struct {
+			Steps []step
+			More  bool
+		}
+		w.call("GET", fmt.Sprintf("/v1/runs/%s/steps?after=%d&limit=1", id, len(got)), "", &page)
+		if len(page.Steps) != 1 {
+			t.Fatalf("a page of %d steps after %d", len(page.Steps), len(got))
+		}
+		got, more = append(got, page.Steps...), page.More
+	}
+	if len(all) < 2 || len(got) != len(all) || got[len(got)-1].N != all[len(all)-1].N {
+		t.Errorf("%d steps in pages, %d at once", len(got), len(all))
+	}
+	if code := w.call("GET", "/v1/runs/"+id+"/steps?limit=0", "", nil); code != http.StatusBadRequest {
+		t.Errorf("limit=0 answered %d", code)
+	}
+}
