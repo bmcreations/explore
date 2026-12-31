@@ -69,8 +69,8 @@ loupe ext call explore v1/runs -method POST \
 
 From anywhere else, add `"project": "/path/to/repo"` to the body.
 
-The answer has the run's `id`, and `appFiles` names the files it read. Watch it press in loupe's viewer; touching the
-simulator yourself stops the run.
+The answer has the run's `id`, and `appFiles` names the files it read. Watch it
+press in loupe's viewer; touching the simulator yourself stops the run.
 
 **4. Read the result**, then let the simulator go.
 
@@ -84,9 +84,9 @@ loupe release $SIM
  "controllers": 15, "skipped": [], "boundaries": []}
 ```
 
-`states` counts different screens, told apart by their controls. `skipped` lists what it left
-alone and why, and `boundaries` lists the presses that crashed the app, raised an
-iOS prompt or met a screen you blocked.
+`states` counts different screens, told apart by their controls. `skipped` lists
+what it left alone and why, and `boundaries` lists the presses that crashed the
+app, raised an iOS prompt or met a screen you blocked.
 
 ## Use it with a coding agent
 
