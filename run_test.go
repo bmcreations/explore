@@ -750,6 +750,41 @@ func TestAPromptThatClosesByItselfLeavesNoTap(t *testing.T) {
 	}
 }
 
+func TestDeclineTriesNothingOnAnOldLook(t *testing.T) {
+	button := func(text string, b string) string { return `{"text":"` + text + `","bounds":[` + b + `]}` }
+	for name, c := range map[string]struct {
+		nodes string
+		code  int
+		taps  []string
+	}{
+		// Once loupe says the prompt changed, OK may be the app's.
+		"the prompt went away":  {button("Cancel", "0,0,50,20") + "," + button("OK", "50,0,100,20"), 409, []string{"Cancel"}},
+		"two of them":           {button("Cancel", "0,0,50,20") + "," + button("Cancel", "0,90,50,110") + "," + button("Cancel", "0,90,50,110") + "," + button("OK", "50,0,100,20"), 200, []string{"OK"}},
+		"a button and its text": {button("Cancel", "0,0,50,20") + "," + button("Cancel", "10,5,40,15"), 200, []string{"Cancel"}},
+	} {
+		var taps []string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" {
+				io.WriteString(rw, `{"nodes":[{"class":"Application","text":" ","bounds":[0,0,100,200],"children":[`+c.nodes+`]}]}`)
+				return
+			}
+			var b struct{ Expect struct{ Text string } }
+			json.NewDecoder(r.Body).Decode(&b)
+			taps = append(taps, b.Expect.Text)
+			rw.WriteHeader(c.code)
+			io.WriteString(rw, `{"code":"expectMismatch"}`)
+		}))
+		lc, err := newLoupe(srv.URL, "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if there, err := lc.decline(t.Context(), caller{}, simA); !there || err != nil || !slices.Equal(taps, c.taps) {
+			t.Errorf("%s: tapped %q, %v, %v", name, taps, there, err)
+		}
+		srv.Close()
+	}
+}
+
 func TestAPressWaitsForAClaimCheck(t *testing.T) {
 	_, log := io.Pipe()
 	r := newRun("x", runRequest{Targets: []string{simA}, Steps: 10}, caller{}, &appFile{}, nil, "explore", defaultTimings, log)
@@ -780,6 +815,7 @@ func TestAPressWaitsForAClaimCheck(t *testing.T) {
 	<-sent
 	checked(time.Now().Add(-2 * time.Second))
 	go send()
+	time.Sleep(50 * time.Millisecond) // until it waits
 	r.stop("test")
 	if err := <-done; err != errStopped || len(sent) != 0 {
 		t.Errorf("%v, %d sent after the run stopped", err, len(sent))

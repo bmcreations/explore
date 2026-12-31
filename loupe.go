@@ -241,8 +241,14 @@ func (c *loupeClient) decline(ctx context.Context, who caller, target string) (b
 	}
 	nodes := promptNodes(doc)
 	for _, text := range dismissals {
-		if n := nodes[text]; n != nil && c.tapNode(ctx, who, target, n, text) == nil {
-			return true, nil
+		n := nodes[text]
+		if n == nil {
+			continue
+		}
+		err := c.tapNode(ctx, who, target, n, text)
+		var refused *apiError
+		if err == nil || errors.As(err, &refused) && refused.Code == "expectMismatch" {
+			return true, nil // when refused, the screen changed, and another button read with this one may be gone too
 		}
 	}
 	return false, nil
@@ -251,8 +257,8 @@ func (c *loupeClient) decline(ctx context.Context, who caller, target string) (b
 // promptNodes returns what is on the screen by its text and description when
 // what is in front is iOS itself, and nothing when it is an app: an app's own OK
 // or Cancel is not a prompt to decline. Loupe names the app in front in the first
-// node and leaves it blank for iOS. Of several with the same words the last
-// counts, which is on top.
+// node and leaves it blank for iOS. Words in two places are left out, since only
+// one of them may be the prompt's; a button and the text in it are one place.
 func promptNodes(doc *uiDoc) map[string]*uiNode {
 	seen := map[string]*uiNode{}
 	if len(doc.Nodes) == 0 || strings.TrimSpace(doc.Nodes[0].Text) != "" {
@@ -260,10 +266,20 @@ func promptNodes(doc *uiDoc) map[string]*uiNode {
 	}
 	for _, f := range everything(doc) {
 		if f.Bounds[2] > f.Bounds[0] && f.Bounds[3] > f.Bounds[1] {
-			seen[f.Text], seen[f.Desc] = f.uiNode, f.uiNode
+			for _, words := range []string{f.Text, f.Desc} {
+				if n, ok := seen[words]; ok && (n == nil || !within(f.Bounds, n.Bounds) && !within(n.Bounds, f.Bounds)) {
+					seen[words] = nil
+				} else {
+					seen[words] = f.uiNode
+				}
+			}
 		}
 	}
 	return seen
+}
+
+func within(a, b [4]int) bool {
+	return a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3]
 }
 
 // tapNode taps the middle of n, which loupe refuses unless something that reads
