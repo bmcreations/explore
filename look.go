@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // uiNode and uiDoc are loupe's /api/ui, and what the Android library sends: the
@@ -148,7 +149,7 @@ func (p place) read(doc *uiDoc) *observation {
 			n := &ns[i]
 			f := parent
 			f.uiNode, f.index = n, len(all)
-			f.inKeyboard = f.inKeyboard || !p.android && n.Class == "Keyboard"
+			f.inKeyboard = f.inKeyboard || !p.android && (n.Class == "Keyboard" || n.Class == "Key")
 			all = append(all, f)
 			in := f
 			in.depth++
@@ -211,7 +212,10 @@ func (p place) read(doc *uiDoc) *observation {
 		if f.Occluded || x < 0 || x >= p.width || y < 0 || y >= floor || !p.onTop(all, f, x, y) {
 			continue
 		}
-		if slices.ContainsFunc(keyboards, func(k *uiNode) bool { return k.has(x, y) }) {
+		// iOS can put the keyboard switcher and dictation beside the
+		// Keyboard node, just below its bounds.
+		if len(keyboards) > 0 && (f.ID == "nextKeyboard" || f.ID == "dictation" ||
+			slices.ContainsFunc(keyboards, func(k *uiNode) bool { return k.has(x, y) })) {
 			continue
 		}
 		c.Frame = [4]float64{float64(b[0]), float64(b[1]), float64(b[2] - b[0]), float64(b[3] - b[1])}
@@ -248,12 +252,16 @@ func (p place) read(doc *uiDoc) *observation {
 	return o
 }
 
-// iOS can list the keys as ordinary buttons. Look for keyboard identifiers
-// together near the bottom, since an app can have a Delete button of its own.
+// iOS can list the keys as ordinary buttons. A row of numbers next to
+// Delete could be a date picker, so look for symbols or other keyboard keys.
 func flatKeyboard(shown []flat, top int) bool {
 	var del, space, shift bool
-	single := 0
+	symbols, letters := 0, 0
+	numbers, rows := map[rune]bool{}, map[int]bool{}
 	for _, f := range shown {
+		if f.Class == "Key" {
+			return true
+		}
 		if f.Class != "Button" || len(f.Children) != 0 || (f.Bounds[1]+f.Bounds[3])/2 < top {
 			continue
 		}
@@ -267,12 +275,21 @@ func flatKeyboard(shown []flat, top int) bool {
 		case "shift":
 			shift = true
 		default:
-			if len([]rune(f.label())) == 1 {
-				single++
+			if label := []rune(f.label()); len(label) == 1 {
+				switch {
+				case unicode.Is(unicode.So, label[0]):
+					symbols++
+				case unicode.IsLetter(label[0]):
+					letters++
+				case unicode.IsDigit(label[0]):
+					numbers[label[0]] = true
+					rows[f.Bounds[1]] = true
+				}
 			}
 		}
 	}
-	return del && (space || shift || single >= 6)
+	numberPad := len(numbers) == 10 && len(rows) == 4
+	return del && (space || shift && letters >= 6 || symbols >= 6 || numberPad)
 }
 
 // page guesses whether an iOS node is a web page. The tree doesn't mark one, but
