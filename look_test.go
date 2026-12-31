@@ -105,6 +105,59 @@ func TestTheKeyboardIsNotPressed(t *testing.T) {
 	want(t, o, "Search", "view  (text field)", "view Clear")
 }
 
+func TestIOSKeyboardWithoutFocusedField(t *testing.T) {
+	const search = `
+		{"class":"Heading","text":"Search","bounds":[500,176,660,238]},
+		{"class":"SearchField","bounds":[60,300,900,400],"clickable":true},
+		{"class":"Button","text":"Cancel","bounds":[920,300,1110,400],"clickable":true},`
+	const emoji = `{"class":"Button","text":"Emoji","bounds":[25,2327,230,2533],"clickable":true}`
+	const face = `{"class":"Button","text":"😜","bounds":[720,1848,816,1944],"clickable":true}`
+
+	t.Run("letters", func(t *testing.T) {
+		o := readTree(t, iPhone, iosApp(search+`
+			{"class":"Button","text":"q","bounds":[10,1700,120,1840],"clickable":true},
+			{"class":"Button","id":"delete","bounds":[995,2020,1170,2180],"clickable":true},
+			{"class":"Button","id":"space","bounds":[300,2180,860,2320],"clickable":true},
+			{"class":"Button","text":"Search","bounds":[870,2180,1170,2320],"clickable":true},`+emoji))
+		want(t, o, "Search", "view  (text field)", "view Cancel")
+	})
+	t.Run("emoji", func(t *testing.T) {
+		o := readTree(t, iPhone, iosApp(search+face+`,
+			{"class":"Button","text":"ABC","id":"nextKeyboard","bounds":[25,2327,230,2533],"clickable":true},
+			{"class":"Button","text":"Further down","bounds":[60,2600,1110,2700],"clickable":true}`))
+		want(t, o, "Search", "view  (text field)", "view Cancel")
+	})
+	t.Run("keyboard covers another button", func(t *testing.T) {
+		o := readTree(t, iPhone, iosApp(search+`
+			{"class":"Button","text":"Behind","bounds":[380,1400,710,1500],"clickable":true},
+			{"class":"Keyboard","bounds":[0,1350,1170,2532],"children":[`+face+`]}`))
+		want(t, o, "Search", "view  (text field)", "view Cancel")
+	})
+	t.Run("floating keyboard without an input", func(t *testing.T) {
+		o := readTree(t, iPhone, iosApp(`
+			{"class":"Heading","text":"Home","bounds":[500,176,660,238]},
+			{"class":"Button","text":"Help","bounds":[60,1750,360,1970],"clickable":true},
+			{"class":"Keyboard","bounds":[500,1200,1170,2300],"children":[`+face+`,
+				{"class":"Button","text":"Preview","bounds":[540,1060,690,1180],"clickable":true}]}`))
+		want(t, o, "Home", "view Help")
+	})
+	t.Run("emoji grid with a delete key", func(t *testing.T) {
+		keys := []string{face, `{"class":"Button","id":"delete","bounds":[995,2020,1170,2180],"clickable":true}`}
+		for i, r := range []rune("🙂🙃😁😂😃😄") {
+			x := 100 * i
+			keys = append(keys, fmt.Sprintf(`{"class":"Button","text":"%c","bounds":[%d,1848,%d,1944],"clickable":true}`, r, x, x+96))
+		}
+		o := readTree(t, iPhone, iosApp(search+strings.Join(keys, ",")))
+		want(t, o, "Search", "view  (text field)", "view Cancel")
+	})
+	t.Run("ordinary buttons", func(t *testing.T) {
+		o := readTree(t, iPhone, iosApp(search+emoji+","+face+`,
+			{"class":"Button","text":"Delete","id":"delete","bounds":[995,2020,1170,2180],"clickable":true},
+			{"class":"Keyboard","bounds":[0,1350,1170,2532],"occluded":true}`))
+		want(t, o, "Search", "view  (text field)", "view Cancel", "view Emoji", "view 😜", "view Delete")
+	})
+}
+
 func TestReadingAnAndroidScreen(t *testing.T) {
 	p := place{android: true, activity: "com.shop.CartActivity", width: 1080, height: 2400, root: "HomeActivity Home"}
 	o := readTree(t, p, `{"class":"FrameLayout","bounds":[0,0,1080,2400],"children":[
