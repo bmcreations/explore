@@ -82,9 +82,7 @@ With the hook on Android:
 Both ways:
 
 - A control left for later that doesn't show again in enough visits is given up and
-  listed in `skipped` as `not found again`. With the hook on iOS the walk doesn't
-  scroll back down a list on purpose for the rows it left there, so a long list can
-  end up with some of them.
+  listed in `skipped` as `not found again`.
 - On Android a row that its list's top or bottom edge cuts off is not pressed while
   it shows less text than the whole rows around it, since the missing text may be
   what says what it does. A card cut off at the side is pressed.
