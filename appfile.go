@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +49,22 @@ type appFile struct {
 
 type appFiles struct{ dirs []string }
 
+type protection struct {
+	Value  string `json:"value"`
+	Source string `json:"source"`
+}
+
+// A draft changes its source when saved. Bind the digest to what the walk
+// will use, including which list it checks, independently of file paths.
+func (f *appFile) digest(pkg string) string {
+	b, _ := json.Marshal(struct {
+		Package      string
+		ByController bool
+		Rules        *appFile
+	}{pkg, f.byController, f})
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
 // projectFile is a repo's app file. Loupe's extensions share .loupe, so a repo
 // has one place for all of them.
 const projectFile = ".loupe/explore.json"
@@ -59,6 +76,10 @@ const projectFile = ".loupe/explore.json"
 // must be in every file, whichever this kind of run goes by: the other would
 // silently guard nothing.
 func (a appFiles) load(pkg, project, cwd string, byController bool) (*appFile, error) {
+	return a.resolve(pkg, project, cwd, byController, nil, nil)
+}
+
+func (a appFiles) resolve(pkg, project, cwd string, byController bool, draft json.RawMessage, preview map[string][]protection) (*appFile, error) {
 	if !packageRe.MatchString(pkg) {
 		return nil, fmt.Errorf("package %q is not a bundle ID or an Android package", pkg)
 	}
@@ -74,38 +95,61 @@ func (a appFiles) load(pkg, project, cwd string, byController bool) (*appFile, e
 		needs, what = "controllers", "view controllers"
 	}
 	out := &appFile{byController: byController}
-	add := func(path string, f *appFile) error {
+	add := func(path, source string, f *appFile) error {
 		if byController && f.Controllers == nil || !byController && f.Screens == nil {
 			return fmt.Errorf(`%s: %q is missing, and this run goes by it; write [] if there is nothing to leave alone`, path, needs)
 		}
-		out.Controllers = append(out.Controllers, f.Controllers...)
-		out.Screens = append(out.Screens, f.Screens...)
-		out.Controls = append(out.Controls, f.Controls...)
-		out.AppGroups = append(out.AppGroups, f.AppGroups...)
-		out.IdleQueues = append(out.IdleQueues, f.IdleQueues...)
+		merge := func(key string, dst *[]string, values []string) {
+			*dst = append(*dst, values...)
+			if preview != nil {
+				for _, v := range values {
+					preview[key] = append(preview[key], protection{v, source})
+				}
+			}
+		}
+		merge("controllers", &out.Controllers, f.Controllers)
+		merge("screens", &out.Screens, f.Screens)
+		merge("controls", &out.Controls, f.Controls)
+		merge("appGroups", &out.AppGroups, f.AppGroups)
+		merge("idleQueues", &out.IdleQueues, f.IdleQueues)
 		out.from = append(out.from, path)
 		return nil
 	}
-	for _, dir := range a.dirs {
+	for i, dir := range a.dirs {
 		path := filepath.Join(dir, pkg+".json")
 		f, err := readAppFile(path)
 		if err != nil {
 			return nil, err
 		}
 		if f != nil {
-			if err := add(path, f); err != nil {
+			source := "mac"
+			if i == 0 { // appDirs puts the shipped files first
+				source = "shipped"
+			}
+			if err := add(path, source, f); err != nil {
 				return nil, err
 			}
 		}
 	}
 	missing := ""
-	if filepath.IsAbs(from) {
+	if draft != nil {
+		f, err := parseAppFile("draft", draft)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(f.Packages, pkg) {
+			return nil, fmt.Errorf("draft doesn't have %s in its packages", pkg)
+		}
+		if err := add("draft", "draft", f); err != nil {
+			return nil, err
+		}
+	} else if filepath.IsAbs(from) {
 		path, f, err := findProject(from, pkg)
 		switch {
 		case err != nil:
 			return nil, err
 		case f != nil:
-			if err := add(path, f); err != nil {
+			if err := add(path, "project", f); err != nil {
 				return nil, err
 			}
 		case path != "":
@@ -133,6 +177,10 @@ func readAppFile(path string) (*appFile, error) {
 	if err != nil { // what can't be read may block something
 		return nil, err
 	}
+	return parseAppFile(path, b)
+}
+
+func parseAppFile(path string, b []byte) (*appFile, error) {
 	f := &appFile{}
 	dec := json.NewDecoder(strings.NewReader(string(b)))
 	dec.DisallowUnknownFields()

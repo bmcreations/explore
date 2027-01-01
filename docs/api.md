@@ -15,7 +15,8 @@ HTTP. Errors are `{"error": "..."}`.
 
 | Call | What it does |
 |---|---|
-| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a device is held by someone else, marked hands off, just touched by a person, or in another run. 422 when the app has no [app file](app-file.md). |
+| `POST /v1/protections/preview` | What a run would leave alone, without starting one. See [Previewing protections](#previewing-protections). |
+| `POST /v1/runs` | Starts a run. 201 with its status. 409 when a device is held by someone else, marked hands off, just touched by a person, or in another run, or when `digest` doesn't match. 422 when the app has no [app file](app-file.md). |
 | `GET /v1/runs` | The last 20 runs, oldest first. |
 | `GET /v1/runs/{id}` | One run's status. |
 | `GET /v1/runs/{id}/steps?after=<n>&limit=<m>` | Steps past number `n`, at most `m` of them, or all without `limit`. Waits up to 25 s for one. `more` is true when `limit` left some out. |
@@ -42,6 +43,36 @@ HTTP. Errors are `{"error": "..."}`.
 | `holdOnNew` | false | Pause on each state seen for the first time. |
 | `replay` | | Press exactly these, one list per device, instead of choosing. |
 | `with` | | Other loupe extensions to load in the same launch. |
+| `digest` | | From a [preview](#previewing-protections). The start answers 409, before it writes a log or claims a device, if the merged rules, the package or which list the run goes by has changed. |
+
+## Previewing protections
+
+`POST /v1/protections/preview` reads the app files and answers with what a run
+would leave alone. It's read only: it starts nothing and claims no device.
+
+```json
+{"package": "com.example.app", "target": "sim:<udid>", "hook": true,
+ "project": "/path/to/repo"}
+```
+
+`package`, `target` or `targets`, and `hook` mean what they do in a run. The devices
+and `hook` decide which of `controllers` and `screens` it goes by. Send exactly one of
+`project` or `draft`, an [app file](app-file.md) as an object that stands in for
+the repo's file. Shipped and Mac files still apply.
+
+```json
+{"protections": {"controllers": [{"value": "PaymentViewController", "source": "project"}],
+   "controls": [{"value": "Sign out", "source": "mac"}]},
+ "digest": "<hex>"}
+```
+
+`protections` groups entries under `controllers`, `screens`, `controls`,
+`appGroups` and `idleQueues`, leaving out empty groups. `source` is `shipped`,
+`mac`, `project` or `draft`. A bad request answers 400, and app files a run would
+refuse answer 422, with the same checks on `project`.
+
+A run takes no `draft`. Save it unchanged as the repo's file and the `digest`
+still matches.
 
 ## Status
 

@@ -31,6 +31,7 @@ type screen map[string]string
 // world is a fake loupe and the fake apps it launches.
 type world struct {
 	t        *testing.T
+	dir      string
 	srv      *httptest.Server
 	loupe    *httptest.Server
 	app      map[string]screen
@@ -138,6 +139,7 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 	})
 	w.loupe = httptest.NewTLSServer(mux)
 	dir := t.TempDir()
+	w.dir = dir
 	os.MkdirAll(filepath.Join(dir, "apps"), 0o700)
 	os.WriteFile(filepath.Join(dir, "apps", "a.b.json"), []byte(appFileBody), 0o600)
 	lc, err := newLoupe(w.loupe.URL, "tok")
@@ -145,7 +147,7 @@ func newWorld(t *testing.T, appFileBody string, app map[string]screen) *world {
 		t.Fatal(err)
 	}
 	s := newServer(serverConfig{Name: "explore", Token: "tok", Secret: "sec", DataDir: dir, Loupe: lc,
-		Apps: appFiles{dirs: []string{filepath.Join(dir, "apps")}}, Build: func() (string, error) { return "/lib.dylib", nil },
+		Apps: appFiles{dirs: []string{filepath.Join(dir, "apps"), filepath.Join(dir, "mine")}}, Build: func() (string, error) { return "/lib.dylib", nil },
 		BuildAndroid: func() (string, error) { return "/lib.android", nil },
 		Timings: &timings{Claim: 20 * time.Millisecond, Stale: 500 * time.Millisecond, Release: time.Second, HumanQuiet: 2 * time.Second, Hold: 400 * time.Millisecond,
 			Silent: time.Second, Connect: 2 * time.Second, Dismiss: 50 * time.Millisecond, Turnup: 100 * time.Millisecond}})
@@ -1034,4 +1036,137 @@ func TestARunReadsTheCallersProject(t *testing.T) {
 		t.Errorf("answered %d, having read %v; want %s too", resp.StatusCode, st.AppFiles, path)
 	}
 	w.finish(st.ID)
+}
+
+func TestPreviewMatchingModeChanged(t *testing.T) {
+	w := newWorld(t, `{"controllers":[],"screens":[]}`, nil)
+	repo := t.TempDir()
+	path := filepath.Join(repo, projectFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"packages":["a.b"],"controllers":["CartVC"],"screens":["Cart"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var preview struct{ Digest string }
+	project := fmt.Sprintf(`,"project":%q`, repo)
+	body := `{"package":"a.b","target":"` + simA + `"` + project + `}`
+	if code := w.call("POST", "/v1/protections/preview", body, &preview); code != 200 || preview.Digest == "" {
+		t.Fatalf("outside preview answered %d: %+v", code, preview)
+	}
+	hooked := runBody(project + fmt.Sprintf(`,"digest":%q`, preview.Digest))
+	if code := w.call("POST", "/v1/runs", hooked, nil); code != 409 {
+		t.Fatalf("hooked start answered %d, want 409", code)
+	}
+	if _, err := os.Stat(filepath.Join(w.dir, "runs")); !os.IsNotExist(err) || w.claims != 0 {
+		t.Fatal("mode mismatch reached log creation or a claim")
+	}
+}
+
+func TestPreviewProtections(t *testing.T) {
+	w := newWorld(t, `{"controllers":["Account"],"controls":["Import"]}`, map[string]screen{"Home": {"Edit": "Form"}})
+	repo := t.TempDir()
+	path, mine := filepath.Join(repo, projectFile), filepath.Join(w.dir, "mine", "a.b.json")
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const local = `{"controllers":[],"controls":["Import"],"idleQueues":["log"]}`
+	const draft = `{"packages":["a.b"],"controllers":[],"screens":["Cart"],"controls":["Edit"],"appGroups":["group.a"]}`
+	write(mine, local)
+	project := fmt.Sprintf(`,"project":%q`, repo)
+	preview := func(extra, source string) string {
+		t.Helper()
+		var got struct {
+			Protections map[string][]protection
+			Digest      string
+		}
+		body := `{"package":"a.b","target":"` + simA + `","hook":true` + extra + `}`
+		if code := w.call("POST", "/v1/protections/preview", body, &got); code != 200 || got.Digest == "" {
+			t.Fatalf("preview answered %d: %+v", code, got)
+		}
+		for key, want := range map[string][]protection{
+			"controllers": {{"Account", "shipped"}},
+			"screens":     {{"Cart", source}},
+			"controls":    {{"Import", "shipped"}, {"Import", "mac"}, {"Edit", source}},
+			"appGroups":   {{"group.a", source}},
+			"idleQueues":  {{"log", "mac"}},
+		} {
+			if !slices.Equal(got.Protections[key], want) {
+				t.Errorf("%s: got %v, want %v", key, got.Protections[key], want)
+			}
+		}
+		return got.Digest
+	}
+	digest := preview(`,"draft":`+draft, "draft")
+	start := runBody(project + fmt.Sprintf(`,"digest":%q`, digest))
+	refuse := func(want int) {
+		t.Helper()
+		if code := w.call("POST", "/v1/runs", start, nil); code != want {
+			t.Fatalf("start answered %d, want %d", code, want)
+		}
+	}
+	refuse(422)
+	write(path, `{"packages":["c.d"],"controllers":[]}`)
+	refuse(422)
+	write(path, draft)
+	if preview(project, "project") != digest {
+		t.Fatal("saving the draft changed its digest")
+	}
+	write(path, strings.Replace(draft, "Edit", "Open", 1))
+	refuse(409)
+	write(path, draft)
+	write(mine, strings.Replace(local, "log", "trace", 1))
+	refuse(409)
+	if _, err := os.Stat(filepath.Join(w.dir, "runs")); !os.IsNotExist(err) || w.claims != 0 {
+		t.Fatal("preview or refusal reached log creation or a claim")
+	}
+	write(mine, local)
+	claim := w.claim
+	w.claim = func() (int, string) {
+		if w.claims == 1 {
+			if err := os.WriteFile(path, []byte(`{"packages":["a.b"],"controllers":[]}`), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		return claim()
+	}
+	w.finish(w.start(start))
+	if w.pressed("Home/Edit") != 0 {
+		t.Error("walk lost a reviewed protection after the claim")
+	}
+	w.finish(w.start(runBody(project)))
+	if w.pressed("Home/Edit") == 0 {
+		t.Error("a new run without a digest missed the edit")
+	}
+}
+
+func TestPreviewValidation(t *testing.T) {
+	w := newWorld(t, `{"controllers":[],"screens":[]}`, nil)
+	const draft = `,"draft":{"packages":["a.b"],"screens":[]}`
+	for _, c := range []struct {
+		extra string
+		want  int
+	}{
+		{"", 400},
+		{draft + `,"project":"."`, 400},
+		{draft + `,"hook":true`, 422},
+		{strings.Replace(draft, "a.b", "c.d", 1), 422},
+		{strings.Replace(draft, "[]", `[" "]`, 1), 422},
+		{strings.Replace(draft, "}", `,"typo":[]}`, 1), 422},
+		{draft, 200},
+	} {
+		body := `{"package":"a.b","targets":["` + simA + `"]` + c.extra + `}`
+		if code := w.call("POST", "/v1/protections/preview", body, nil); code != c.want {
+			t.Errorf("%s answered %d, want %d", body, code, c.want)
+		}
+	}
+	if code := w.call("POST", "/v1/runs", runBody(draft), nil); code != 400 {
+		t.Errorf("run with draft answered %d", code)
+	}
 }
