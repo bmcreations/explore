@@ -65,6 +65,21 @@ func TestReadingAnIOSScreen(t *testing.T) {
 	}
 }
 
+// A settings row takes the tap and the switch in it only shows the state. A
+// switch that takes its own taps leaves the row free to open a page.
+func TestARowThatFlipsItsSwitchIsASwitch(t *testing.T) {
+	p := place{android: true, activity: "com.shop.SettingsActivity", width: 1080, height: 2400}
+	o := readTree(t, p, `{"class":"FrameLayout","bounds":[0,0,1080,2400],"children":[
+		{"class":"LinearLayout","bounds":[0,300,1080,500],"clickable":true,"children":[
+			{"class":"TextView","text":"Sync","bounds":[60,340,400,400]},
+			{"class":"LinearLayout","bounds":[880,340,1040,460],"children":[
+				{"class":"Switch","bounds":[880,340,1040,460],"checkable":true}]}]},
+		{"class":"LinearLayout","bounds":[0,500,1080,700],"clickable":true,"children":[
+			{"class":"TextView","text":"Wi-Fi","bounds":[60,540,400,600]},
+			{"class":"Switch","text":"Use Wi-Fi","bounds":[880,540,1040,660],"clickable":true,"checkable":true}]}]}`)
+	want(t, o, "SettingsActivity", "switch Sync", "view Wi-Fi", "switch Use Wi-Fi")
+}
+
 func TestWhatIsOnTopGetsThePress(t *testing.T) {
 	o := readTree(t, iPhone, iosApp(`
 		{"class":"Heading","text":"Home","bounds":[500,176,660,238]},

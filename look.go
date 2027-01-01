@@ -68,6 +68,12 @@ func (n *uiNode) input() bool {
 	return n.Password || strings.HasSuffix(n.Class, "EditText")
 }
 
+// flips says whether pressing it can flip a switch: it is one, or it holds one
+// that takes no taps of its own, as an Android settings row does.
+func (n *uiNode) flips() bool {
+	return n.Checkable || slices.ContainsFunc(n.Children, func(c uiNode) bool { return !c.Clickable && c.flips() })
+}
+
 // flat is a node with what it is inside of.
 type flat struct {
 	*uiNode
@@ -227,7 +233,7 @@ func (p place) read(doc *uiDoc) *observation {
 			c.Refuse = "text field"
 		case f.Class == "Link":
 			c.Refuse = "link"
-		case f.Checkable || f.Class == "Slider" || f.Class == "SeekBar" || f.Class == "Incrementor":
+		case f.flips() || f.Class == "Slider" || f.Class == "SeekBar" || f.Class == "Incrementor":
 			c.Kind = "switch"
 		}
 		if p.android && c.Refuse == "" && f.isCutOff(all) {
