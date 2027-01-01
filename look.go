@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // uiNode and uiDoc are loupe's /api/ui, and what the Android library sends: the
@@ -72,7 +73,7 @@ type flat struct {
 	*uiNode
 	index, depth      int
 	inControl, inList bool // inside something clickable, or something that scrolls
-	inWeb             bool
+	inWeb, inKeyboard bool
 	list              *uiNode // the innermost thing around it that scrolls
 }
 
@@ -143,10 +144,12 @@ func steady(s string) string {
 func (p place) read(doc *uiDoc) *observation {
 	var all []flat
 	var walk func(ns []uiNode, f flat)
-	walk = func(ns []uiNode, f flat) {
+	walk = func(ns []uiNode, parent flat) {
 		for i := range ns {
 			n := &ns[i]
+			f := parent
 			f.uiNode, f.index = n, len(all)
+			f.inKeyboard = f.inKeyboard || !p.android && (n.Class == "Keyboard" || n.Class == "Key")
 			all = append(all, f)
 			in := f
 			in.depth++
@@ -162,6 +165,7 @@ func (p place) read(doc *uiDoc) *observation {
 	walk(doc.Nodes, flat{})
 
 	o := &observation{Active: true, Result: "ok"}
+	var keyboards []*uiNode
 	var shown []flat                // what can be seen
 	typing, covered := false, false // by a web page
 	for _, f := range all {
@@ -170,6 +174,9 @@ func (p place) read(doc *uiDoc) *observation {
 			continue
 		}
 		shown = append(shown, f)
+		if f.inKeyboard && f.Class == "Keyboard" {
+			keyboards = append(keyboards, f.uiNode)
+		}
 		typing = typing || f.Focused && f.input()
 		o.Remote = o.Remote || !p.android && f.ID == "ActivityListView"
 		covered = covered || !p.android && b[3]-b[1] > p.height/2 && page(f.uiNode)
@@ -178,11 +185,12 @@ func (p place) read(doc *uiDoc) *observation {
 	p.name(o, shown)
 	o.Sig = sigOf(shown, false)
 
-	// The Android tree leaves the keyboard out, and the iOS one can't tell its
-	// keys from buttons. It covers less than this much of a phone's screen.
-	floor := p.height
+	// Keep the focused-field cutoff even when the tree leaves out the keyboard.
+	// Without focus, prefer its actual bounds when iOS supplies them.
+	floor, top := p.height, p.height*58/100
+	typing = typing || !p.android && len(keyboards) == 0 && flatKeyboard(shown, top)
 	if typing {
-		floor = p.height * 58 / 100
+		floor = top
 	}
 	seen := map[string]int{}
 	numbered := func(name string) string {
@@ -191,7 +199,7 @@ func (p place) read(doc *uiDoc) *observation {
 	}
 	below := false
 	for _, f := range all {
-		if !f.Clickable || f.Disabled || f.Bounds[0] >= f.Bounds[2] || f.Bounds[1] >= f.Bounds[3] {
+		if f.inKeyboard || !f.Clickable || f.Disabled || f.Bounds[0] >= f.Bounds[2] || f.Bounds[1] >= f.Bounds[3] {
 			continue
 		}
 		c := control{Kind: "view", Class: f.Class, ID: f.ID, Label: f.label(), node: f.index}
@@ -202,6 +210,12 @@ func (p place) read(doc *uiDoc) *observation {
 			below = true
 		}
 		if f.Occluded || x < 0 || x >= p.width || y < 0 || y >= floor || !p.onTop(all, f, x, y) {
+			continue
+		}
+		// iOS can put the keyboard switcher and dictation beside the
+		// Keyboard node, just below its bounds.
+		if len(keyboards) > 0 && (f.ID == "nextKeyboard" || f.ID == "dictation" ||
+			slices.ContainsFunc(keyboards, func(k *uiNode) bool { return k.has(x, y) })) {
 			continue
 		}
 		c.Frame = [4]float64{float64(b[0]), float64(b[1]), float64(b[2] - b[0]), float64(b[3] - b[1])}
@@ -229,13 +243,53 @@ func (p place) read(doc *uiDoc) *observation {
 			}
 		}
 	}
-	if !o.IsAlert && !typing {
+	if !o.IsAlert && !typing && len(keyboards) == 0 {
 		p.scrolls(o, shown, below && !covered, numbered)
 	}
 	if p.android && p.root != "" && o.Controller != p.root {
 		o.Controls = append(o.Controls, control{Name: "BACK", Kind: "back", Class: "BACK", Label: "Back"})
 	}
 	return o
+}
+
+// iOS can list the keys as ordinary buttons. A row of numbers next to
+// Delete could be a date picker, so look for symbols or other keyboard keys.
+func flatKeyboard(shown []flat, top int) bool {
+	var del, space, shift bool
+	symbols, letters := 0, 0
+	numbers, rows := map[rune]bool{}, map[int]bool{}
+	for _, f := range shown {
+		if f.Class == "Key" {
+			return true
+		}
+		if f.Class != "Button" || len(f.Children) != 0 || (f.Bounds[1]+f.Bounds[3])/2 < top {
+			continue
+		}
+		switch f.ID {
+		case "nextKeyboard":
+			return true
+		case "delete":
+			del = true
+		case "space":
+			space = true
+		case "shift":
+			shift = true
+		default:
+			if label := []rune(f.label()); len(label) == 1 {
+				switch {
+				case unicode.Is(unicode.So, label[0]):
+					symbols++
+				case unicode.IsLetter(label[0]):
+					letters++
+				case unicode.IsDigit(label[0]):
+					numbers[label[0]] = true
+					rows[f.Bounds[1]] = true
+				}
+			}
+		}
+	}
+	numberPad := len(numbers) == 10 && len(rows) == 4
+	return del && (space || shift && letters >= 6 || symbols >= 6 || numberPad)
 }
 
 // page guesses whether an iOS node is a web page. The tree doesn't mark one, but
