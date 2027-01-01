@@ -107,9 +107,7 @@ func (w *walker) loop() {
 				if out.Op == "stop" {
 					return
 				}
-				if w.conn.send(*out) != nil {
-					err = errLost
-				}
+				err = w.send(*out)
 			}
 			if err == nil && out == nil { // relaunched
 				wait = w.firstWait()
@@ -126,6 +124,31 @@ func (w *walker) loop() {
 			wait = w.firstWait()
 		}
 	}
+}
+
+// send passes a reply on to the app. The process can stall after a press was
+// chosen, so a press also waits here until the claim was checked recently.
+func (w *walker) send(m reply) error {
+	r := w.run
+	for m.Op == "press" {
+		r.mu.Lock()
+		recent, stopped := time.Since(w.checked) < r.t.Stale, r.stopped()
+		r.mu.Unlock()
+		if stopped {
+			return errStopped
+		}
+		if recent {
+			break
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-r.done:
+		}
+	}
+	if w.conn.send(m) != nil {
+		return errLost
+	}
+	return nil
 }
 
 func (w *walker) firstWait() time.Duration {

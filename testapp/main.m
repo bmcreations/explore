@@ -71,6 +71,12 @@ static void note(NSString *what) {
 @implementation TrapSummary
 @end
 
+// Recognisers of the app's own, as many apps have.
+@interface CardTap : UITapGestureRecognizer
+@end
+@implementation CardTap
+@end
+
 @interface TapView : UIView
 @property(copy) void (^act)(void);
 - (instancetype)initWithFrame:(CGRect)f text:(NSString *)text act:(void (^)(void))act;
@@ -110,6 +116,24 @@ static void note(NSString *what) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self.view addSubview:[[TapView alloc] initWithFrame:CGRectMake(20, 110, 340, 60) text:@"Plain card" act:^{ note(@"Plain card"); }]];
+
+    TapView *own = [[TapView alloc] initWithFrame:CGRectMake(20, 570, 340, 40) text:@"Own recogniser" act:^{ note(@"Own recogniser"); }];
+    [own removeGestureRecognizer:own.gestureRecognizers[0]];
+    [own addGestureRecognizer:[[CardTap alloc] initWithTarget:own action:@selector(tapped)]];
+    [self.view addSubview:own];
+
+    // A card with a switch far down in it, which a press would flip.
+    UISwitch *deep = [[UISwitch alloc] initWithFrame:CGRectMake(280, 4, 60, 30)];
+    TapView *nested = [[TapView alloc] initWithFrame:CGRectMake(20, 620, 340, 40) text:@"Quiet hours" act:^{ note(@"FLIPPED A DEEP SWITCH"); }];
+    UIView *in = nested;
+    for (int i = 0; i < 12; i++) {
+        UIView *v = [[UIView alloc] initWithFrame:nested.bounds];
+        v.userInteractionEnabled = NO;
+        [in addSubview:v];
+        in = v;
+    }
+    [in addSubview:deep];
+    [self.view addSubview:nested];
 
     // The middle of the card, where a press lands, is a button the app file names.
     TapView *card = [[TapView alloc] initWithFrame:CGRectMake(20, 180, 340, 80) text:@"Card" act:^{ note(@"Card"); }];
