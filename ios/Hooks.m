@@ -21,6 +21,20 @@ static BOOL hook(Class c, NSString *name, id block) {
 
 // ------------------------------------------------------------ staying in the app
 
+static _Atomic int gAnswers;            // given, but not yet heard by the app
+
+BOOL answersPending(void) { return gAnswers > 0; }
+
+// answer calls back on a background queue, as iOS does. The main run loop knows
+// nothing of that, so the next look waits until the app has heard it.
+static void answer(void (^reply)(void)) {
+    gAnswers++;
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        reply();
+        gAnswers--;
+    });
+}
+
 // Links, passcode sheets and the two most common prompts are drawn by other
 // processes. Each is answered "no" here, so none covers the app.
 static void stayInside(void) {
@@ -32,10 +46,10 @@ static void stayInside(void) {
     });
     hook(NSClassFromString(@"LAContext"), @"evaluatePolicy:localizedReason:reply:", ^(id me, NSInteger policy, NSString *why, void (^reply)(BOOL, NSError *)) {
         NSError *cancelled = [NSError errorWithDomain:@"com.apple.LocalAuthentication" code:-2 userInfo:nil];
-        dispatch_async(dispatch_get_global_queue(0, 0), ^{ reply(NO, cancelled); });
+        answer(^{ reply(NO, cancelled); });
     });
     hook(NSClassFromString(@"UNUserNotificationCenter"), @"requestAuthorizationWithOptions:completionHandler:", ^(id me, NSUInteger o, void (^done)(BOOL, NSError *)) {
-        if (done) dispatch_async(dispatch_get_global_queue(0, 0), ^{ done(NO, nil); });
+        if (done) answer(^{ done(NO, nil); });
     });
     hook(UIApplication.class, @"setAlternateIconName:completionHandler:", ^(id me, NSString *n, void (^done)(NSError *)) {
         if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(nil); });
