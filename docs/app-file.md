@@ -97,7 +97,8 @@ Make a short run, read those, and add to the file.
   check out, order, donate, tip, subscribe, withdraw, transfer or publish.
 - Controls with too much text to read whole.
 - Any button but Cancel and the like on an alert whose message has a risky word.
-- Switches, unless you set `switches`.
+- Switches, and rows that flip the switch or option button in them, unless you set
+  `switches`.
 - With the hook on iOS, buttons drawn in red. Elsewhere a red button looks like any
   other, so in an alert explore presses only what backs out, such as Cancel, or an only
   button. It also leaves links, web pages and text fields alone.
