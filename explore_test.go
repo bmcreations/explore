@@ -182,7 +182,6 @@ func TestRowsLeftFurtherDownAreGoneBackFor(t *testing.T) {
 	top := &observation{Controller: "List", Sig: "top", Controls: []control{scroll}}
 	home := &control{Name: "BACK", Kind: "back"}
 	b, p := newBrain(), newPolicy(1, 0)
-	p.down = true
 	b.see(&observation{Controller: "Home"}, []*control{{Name: "list"}})
 	b.see(top, []*control{&scroll, home})
 	b.see(&observation{Controller: "List", Sig: "end"}, []*control{{Name: "z"}})

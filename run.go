@@ -145,7 +145,6 @@ func newRun(id string, req runRequest, who caller, app *appFile, loupe *loupeCli
 		brain: newBrain(), skips: map[skipped]bool{}}
 	for i, target := range req.Targets {
 		w := &walker{run: r, target: target, conns: make(chan *agentConn, 1), policy: newPolicy(req.Seed, i)}
-		w.policy.down = !req.Hook || !strings.HasPrefix(target, "sim:")
 		if req.Replay != nil {
 			w.list = req.Replay[i]
 		}

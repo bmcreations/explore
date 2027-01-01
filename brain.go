@@ -161,9 +161,6 @@ func (b *brain) frontier() map[string]int {
 type policy struct {
 	rng  *rand.Rand
 	uses map[string]int // state signature and control -> presses from there
-	// down goes back down a list for the rows it left there. It is off with the
-	// hook on iOS, where the published times were measured without it.
-	down bool
 }
 
 func newPolicy(seed uint64, simulator int) *policy {
@@ -190,7 +187,7 @@ func (p *policy) choose(b *brain, o *observation, controls []*control, justReset
 		b.tried[controlKey(o.Controller, pick.Name)] = true
 	} else {
 		b.miss(o)
-		far, below := b.frontier(), p.down && b.elsewhere(o)
+		far, below := b.frontier(), b.elsewhere(o)
 		best := 1e9
 		for _, c := range usable {
 			cost := 6.0 // leads somewhere unknown
