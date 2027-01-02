@@ -18,6 +18,8 @@ type outside struct {
 	pid   int          // Android: the process in front, to notice the system replacing a crashed one
 	shown *observation // what the walker was last told
 	seen  time.Time    // when that was on screen
+
+	state, previous string // last two distinct state keys since launch
 }
 
 func (w *walker) android() bool { return strings.HasPrefix(w.target, "avd:") }
@@ -73,10 +75,11 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // launched waits for the first look at an app that was just started.
 func (d *outside) launched(ctx context.Context) *observation {
 	d.place.root, d.pid = "", 0
+	d.state, d.previous = "", ""
 	if !sleep(ctx, time.Duration(*d.w.run.req.WarmupMs)*time.Millisecond) {
 		return nil
 	}
-	return d.settle(ctx, 0, d.w.run.t.Silent, false)
+	return d.settle(ctx, nil, d.w.run.t.Silent, false)
 }
 
 // do carries out a reply. nil means the app is gone, or the walk is over.
@@ -84,7 +87,7 @@ func (d *outside) do(ctx context.Context, m reply) *observation {
 	r := d.w.run
 	switch m.Op {
 	case "observe":
-		return d.settle(ctx, 0, max(time.Duration(m.Ms)*time.Millisecond, r.t.Away), m.Ms > 0)
+		return d.settle(ctx, nil, max(time.Duration(m.Ms)*time.Millisecond, r.t.Away), m.Ms > 0)
 	case "reset":
 		// Every screen between here and the first one would have to know its way
 		// back, so starting again is the one that always works.
@@ -105,7 +108,7 @@ func (d *outside) press(ctx context.Context, i int) *observation {
 	}
 	c, from := d.shown.Controls[i], d.shown.Controller
 	if time.Since(d.seen) > r.t.Fresh {
-		now := d.settle(ctx, 0, r.t.Away, false)
+		now := d.settle(ctx, nil, r.t.Away, false)
 		if now == nil {
 			return nil
 		}
@@ -124,7 +127,7 @@ func (d *outside) press(ctx context.Context, i int) *observation {
 		// keepClaim ends the run.
 		result = "gone"
 	}
-	o := d.settle(ctx, r.t.React, r.t.Away, false)
+	o := d.settle(ctx, &c, r.t.Away, false)
 	if o != nil {
 		o.Result = result
 	}
@@ -140,15 +143,20 @@ func stillThere(o *observation, c *control) bool {
 	return false
 }
 
-// settle looks until the screen has stopped changing, and at least for react.
+// settle looks until the screen has stopped changing, and at least for React after a press.
 // away is how long something other than the app may be in front before that is
 // what it reports. A prompt is reported at once, unless it was just answered.
 // nil means the app is gone.
-func (d *outside) settle(ctx context.Context, react, away time.Duration, answered bool) *observation {
+func (d *outside) settle(ctx context.Context, pressed *control, away time.Duration, answered bool) *observation {
 	r := d.w.run
 	began := time.Now()
 	last, since := "", began // what the screen looked like, and since when
 	heard, home := began, began
+	var react time.Duration
+	if pressed != nil {
+		react = r.t.React
+	}
+	wait := react
 	for ctx.Err() == nil {
 		doc, front, err := d.look(ctx)
 		now := time.Now()
@@ -175,12 +183,31 @@ func (d *outside) settle(ctx context.Context, react, away time.Duration, answere
 		d.pid = front.PID
 		look := front.Activity + sigOf(everything(doc), true)
 		if look != last {
-			last, since = look, now
+			last, since, wait = look, now, react
 		}
-		calm := now.Sub(since) >= r.t.Steady && now.Sub(began) >= react
+		calm := now.Sub(since) >= r.t.Steady && now.Sub(began) >= wait
 		if late := now.Sub(began) > r.t.Settle; calm || late {
 			d.place.activity, d.place.width, d.place.height = front.Activity, doc.Width, doc.Height
 			o := d.place.read(doc)
+			key := o.stateKey()
+			// A menu can linger after a tap, then expose the previous
+			// screen before its destination appears. Give each another
+			// chance to change, measured from the tap, not from each poll.
+			if pressed != nil && pressed.Kind == "view" && d.previous != "" && !late {
+				switch key {
+				case d.state:
+					wait = react + r.t.Steady
+				case d.previous:
+					wait = react + 3*r.t.Steady
+				}
+				if now.Sub(began) < wait {
+					sleep(ctx, r.t.Poll)
+					continue
+				}
+			}
+			if key != d.state {
+				d.previous, d.state = d.state, key
+			}
 			o.Timeout, o.SettleMs = !calm, ms(now.Sub(began))
 			if d.place.root == "" {
 				d.place.root = o.Controller

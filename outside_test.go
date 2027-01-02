@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -323,4 +326,76 @@ func TestAnOldLookIsNotPressed(t *testing.T) {
 			t.Error("pressed on a screen the app file blocks")
 		}
 	})
+}
+
+// Keep HTTP inside the test clock so a poll sees exactly the intended tree.
+type treeTransport func(*http.Request) (*http.Response, error)
+
+func (f treeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOutsidePressSettlesAfterDismissal(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		menuUntil, destinationAt int // milliseconds after the second tap, zero for no destination
+		want                     string
+		settled                  int
+	}{
+		{"direct", 0, 1, "Library", 600},
+		{"brief return", 110, 780, "Library", 930},
+		{"late destination", 110, 910, "Library", 1080},
+		{"lingering menu", 660, 970, "Library", 1140},
+		{"last poll before cutoff", 110, 1020, "Library", 1170},
+		{"dismiss only", 110, 0, "Home", 1050},
+		{"no change", 2000, 0, "Menu", 750},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := phone{at: "Home", app: map[string]screen{
+					"Home":    {"Menu": "", "Tabs": ""},
+					"Menu":    {"Library": ""},
+					"Library": {"Back": ""},
+				}}
+				taps := 0
+				var pressed time.Time
+				tr := treeTransport(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case "/api/input":
+						taps++
+						pressed = time.Now()
+						p.at = "Menu"
+					case "/api/ui":
+						if taps == 2 {
+							elapsed := int(time.Since(pressed).Milliseconds())
+							switch {
+							case tc.destinationAt > 0 && elapsed >= tc.destinationAt:
+								p.at = "Library"
+							case elapsed >= tc.menuUntil:
+								p.at = "Home"
+							}
+						}
+					default:
+						t.Fatalf("unexpected request %s", req.URL)
+					}
+					b, err := json.Marshal(p.tree())
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, err
+				})
+				r := &run{req: runRequest{WarmupMs: new(int)}, t: defaultTimings, loupe: &loupeClient{hc: &http.Client{Transport: tr}}}
+				d := outside{w: &walker{run: r}}
+				ctx := t.Context()
+				if o := d.launched(ctx); o == nil || o.Controller != "Home" {
+					t.Fatalf("initial look: %+v", o)
+				}
+				if o := d.press(ctx, 0); o == nil || o.Controller != "Menu" || o.SettleMs != 600 {
+					t.Fatalf("opening the menu: %+v", o)
+				}
+				o := d.press(ctx, 0)
+				if o == nil || taps != 2 || o.Timeout || o.Result != "ok" {
+					t.Fatalf("after %d taps: %+v", taps, o)
+				}
+				if o.Controller != tc.want || o.SettleMs != float64(tc.settled) {
+					t.Errorf("got %s at %g ms, want %s at %d ms", o.Controller, o.SettleMs, tc.want, tc.settled)
+				}
+			})
+		})
+	}
 }
