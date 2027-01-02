@@ -336,17 +336,19 @@ func (f treeTransport) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestOutsidePressSettlesAfterDismissal(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
-		menuUntil, destinationAt int // milliseconds after the second tap, zero for no destination
+		dismissBanner            bool
+		menuUntil, destinationAt int // milliseconds after the final tap, zero for no destination
 		want                     string
 		settled                  int
 	}{
-		{"direct", 0, 1, "Library", 600},
-		{"brief return", 110, 780, "Library", 930},
-		{"late destination", 110, 910, "Library", 1080},
-		{"lingering menu", 660, 970, "Library", 1140},
-		{"last poll before cutoff", 110, 1020, "Library", 1170},
-		{"dismiss only", 110, 0, "Home", 1050},
-		{"no change", 2000, 0, "Menu", 750},
+		{"direct", false, 0, 1, "Library", 600},
+		{"brief return", false, 110, 780, "Library", 930},
+		{"after banner dismissal", true, 110, 876, "Library", 1050},
+		{"late destination", false, 110, 910, "Library", 1080},
+		{"lingering menu", false, 660, 970, "Library", 1140},
+		{"last poll before cutoff", false, 110, 1020, "Library", 1170},
+		{"dismiss only", false, 110, 0, "Home", 1050},
+		{"no change", false, 2000, 0, "Menu", 750},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -355,7 +357,11 @@ func TestOutsidePressSettlesAfterDismissal(t *testing.T) {
 					"Menu":    {"Library": ""},
 					"Library": {"Back": ""},
 				}}
-				taps := 0
+				taps, finalTap := 0, 2
+				if tc.dismissBanner {
+					p.app["Menu"]["Dismiss"] = ""
+					finalTap++
+				}
 				var pressed time.Time
 				tr := treeTransport(func(req *http.Request) (*http.Response, error) {
 					switch req.URL.Path {
@@ -363,8 +369,11 @@ func TestOutsidePressSettlesAfterDismissal(t *testing.T) {
 						taps++
 						pressed = time.Now()
 						p.at = "Menu"
+						if tc.dismissBanner && taps == 2 {
+							delete(p.app["Menu"], "Dismiss")
+						}
 					case "/api/ui":
-						if taps == 2 {
+						if taps == finalTap {
 							elapsed := int(time.Since(pressed).Milliseconds())
 							switch {
 							case tc.destinationAt > 0 && elapsed >= tc.destinationAt:
@@ -388,8 +397,14 @@ func TestOutsidePressSettlesAfterDismissal(t *testing.T) {
 				if o := d.press(ctx, 0); o == nil || o.Controller != "Menu" || o.SettleMs != 600 {
 					t.Fatalf("opening the menu: %+v", o)
 				}
+				if tc.dismissBanner {
+					before := d.shown.stateKey()
+					if o := d.press(ctx, 0); o == nil || o.Controller != "Menu" || o.stateKey() == before || o.SettleMs != 600 {
+						t.Fatalf("dismissing the banner: %+v", o)
+					}
+				}
 				o := d.press(ctx, 0)
-				if o == nil || taps != 2 || o.Timeout || o.Result != "ok" {
+				if o == nil || taps != finalTap || o.Timeout || o.Result != "ok" {
 					t.Fatalf("after %d taps: %+v", taps, o)
 				}
 				if o.Controller != tc.want || o.SettleMs != float64(tc.settled) {

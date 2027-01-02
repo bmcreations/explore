@@ -19,7 +19,7 @@ type outside struct {
 	shown *observation // what the walker was last told
 	seen  time.Time    // when that was on screen
 
-	state, previous string // last two distinct state keys since launch
+	state, previous, twoBack string // current key and the two preceding changes since launch
 }
 
 func (w *walker) android() bool { return strings.HasPrefix(w.target, "avd:") }
@@ -75,7 +75,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // launched waits for the first look at an app that was just started.
 func (d *outside) launched(ctx context.Context) *observation {
 	d.place.root, d.pid = "", 0
-	d.state, d.previous = "", ""
+	d.state, d.previous, d.twoBack = "", "", ""
 	if !sleep(ctx, time.Duration(*d.w.run.req.WarmupMs)*time.Millisecond) {
 		return nil
 	}
@@ -190,14 +190,14 @@ func (d *outside) settle(ctx context.Context, pressed *control, away time.Durati
 			d.place.activity, d.place.width, d.place.height = front.Activity, doc.Width, doc.Height
 			o := d.place.read(doc)
 			key := o.stateKey()
-			// A menu can linger after a tap, then expose the previous
-			// screen before its destination appears. Give each another
-			// chance to change, measured from the tap, not from each poll.
+			// A menu can linger, then expose the underlying screen before
+			// its destination appears. Dismissing a banner in the menu
+			// can put that screen two state changes back.
 			if pressed != nil && pressed.Kind == "view" && d.previous != "" && !late {
 				switch key {
 				case d.state:
 					wait = react + r.t.Steady
-				case d.previous:
+				case d.previous, d.twoBack:
 					wait = react + 3*r.t.Steady
 				}
 				if now.Sub(began) < wait {
@@ -206,7 +206,7 @@ func (d *outside) settle(ctx context.Context, pressed *control, away time.Durati
 				}
 			}
 			if key != d.state {
-				d.previous, d.state = d.state, key
+				d.twoBack, d.previous, d.state = d.previous, d.state, key
 			}
 			o.Timeout, o.SettleMs = !calm, ms(now.Sub(began))
 			if d.place.root == "" {
